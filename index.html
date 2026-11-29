@@ -91,6 +91,18 @@
   .miss { max-height: 320px; overflow: auto; margin-top: 8px; }
   .miss .line { padding: 5px; font-size: .9em; }
   .actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 12px; }
+  .line.tip { outline: 2px solid var(--yellow); }
+  .badge { display: inline-block; margin-top: 3px; background: var(--yellow); color: #1d1d1f; border-radius: 6px; padding: 1px 7px; font-size: .8em; font-weight: 800; }
+  #confetti { position: fixed; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 30; }
+  .bravo { position: fixed; inset: 0; z-index: 20; background: rgba(0,0,0,.55); display: grid; place-items: center; padding: 16px; }
+  .bravo[hidden] { display: none; }
+  .bravo-card { background: var(--card); border-radius: 20px; padding: 24px; max-width: 380px; width: 100%; text-align: center; box-shadow: var(--shadow); animation: pop .4s cubic-bezier(.2, 1.6, .4, 1); }
+  .bravo-card img { max-width: 100%; max-height: 200px; object-fit: contain; background: #fff; border-radius: 12px; }
+  .bravo-card img:not([src]), .bravo-card img[src=""] { display: none; }
+  .bravo-card h2 { justify-content: center; font-size: 1.6em; margin: 14px 0 6px; }
+  .bravo-card button { margin-top: 10px; justify-content: center; width: 100%; }
+  @keyframes pop { from { transform: scale(.6); opacity: 0; } }
+  @media (prefers-reduced-motion: reduce) { .bravo-card { animation: none; } }
   .saved { font-size: .8em; opacity: .9; width: 100%; order: 9; }
   .saved.err { background: var(--yellow); color: #1d1d1f; padding: 4px 8px; border-radius: 6px; font-weight: 700; opacity: 1; }
   .empty { text-align: center; padding: 30px; color: var(--muted); }
@@ -140,6 +152,16 @@
   <div class="actions"><button id="reset" class="ghost small">↺ Remettre à zéro</button></div>
 </section>
 </main>
+
+<canvas id="confetti" aria-hidden="true"></canvas>
+<div id="bravo" class="bravo" hidden role="dialog" aria-modal="true" aria-labelledby="bravo-title">
+  <div class="bravo-card">
+    <img id="bravo-img" alt="">
+    <h2 id="bravo-title">🎉 Set complet !</h2>
+    <p id="bravo-text"></p>
+    <button id="bravo-ok" class="add">Super, boîte suivante !</button>
+  </div>
+</div>
 
 <script>
 // État : { key, sets: { "6080-1": { name, img, parts: [{pn, bl:[], name, img, color, rgb, qty, got}] } } }
@@ -326,8 +348,11 @@ function matches(id) {
   const out = [];
   for (const [num, s] of Object.entries(S.sets))
     s.parts.forEach((p, i) => { if (p.pn === id || p.bl.includes(id)) out.push({ num, s, p, i }); });
-  return out.sort((a, b) => a.p.color.localeCompare(b.p.color) || (b.p.qty - b.p.got) - (a.p.qty - a.p.got));
+  // Par couleur, puis le set à qui il manque le moins de pièces en premier : on finit les boîtes plus vite
+  const full = x => x.p.got >= x.p.qty;
+  return out.sort((a, b) => a.p.color.localeCompare(b.p.color) || full(a) - full(b) || missingIn(a.s) - missingIn(b.s));
 }
+const missingIn = s => sum(s.parts, p => p.qty - p.got);
 
 let lastCands = [];
 function showCandidates(cands) {
@@ -335,12 +360,17 @@ function showCandidates(cands) {
   if (!cands.length) return $('result').innerHTML = '<p class="muted">Aucune pièce reconnue.</p>';
   $('result').innerHTML = cands.map(c => {
     const m = matches(c.id);
+    const tipped = new Set(); // une recommandation par couleur
     const lines = m.length ? m.map(({ num, s, p, i }) => {
       const left = p.qty - p.got;
-      return `<div class="line ${left ? '' : 'done'}">
+      const tip = left && !tipped.has(p.color) && m.some(o => o.p.color === p.color && o.num !== num && o.p.got < o.p.qty);
+      if (left) tipped.add(p.color);
+      const miss = missingIn(s);
+      return `<div class="line ${left ? '' : 'done'} ${tip ? 'tip' : ''}">
         <span><span class="sw" style="background:#${esc(p.rgb)}"></span>${esc(p.color)}</span>
         ${s.img ? `<img class="thumb" src="${esc(s.img)}" alt="">` : ''}
-        <span class="who"><b>${esc(num)}</b> <span class="muted">${esc(s.name)}</span></span>
+        <span class="who"><b>${esc(num)}</b> <span class="muted">${esc(s.name)}</span>
+          ${tip ? `<br><span class="badge">⭐ Conseillé : plus ${miss > 1 ? `que ${miss} pièces` : 'qu’une pièce'} pour finir</span>` : ''}</span>
         <span class="count">${p.got}/${p.qty}</span>
         <button class="small add" data-k="${esc(num)}" data-i="${i}" data-d="1" ${left ? '' : 'disabled'}>＋1 dans ce bac</button>
         <button class="small ghost" data-k="${esc(num)}" data-i="${i}" data-d="-1" ${p.got ? '' : 'disabled'}>−1</button>
@@ -355,15 +385,19 @@ function showCandidates(cands) {
 $('result').onclick = e => {
   const b = e.target.closest('button[data-k]');
   if (!b) return;
-  const p = S.sets[b.dataset.k].parts[+b.dataset.i];
+  const s = S.sets[b.dataset.k], p = s.parts[+b.dataset.i];
+  const wasMissing = missingIn(s);
   p.got = Math.max(0, Math.min(p.qty, p.got + +b.dataset.d));
   save(); showCandidates(lastCands); render();
+  if (wasMissing && !missingIn(s)) celebrate(b.dataset.k, s);
 };
 
 // ---- Avancement ----
 const open = new Set();
 function render() {
-  const entries = Object.entries(S.sets);
+  // Les sets presque finis d'abord, les complets à la fin
+  const pctOf = s => { const t = sum(s.parts, p => p.qty); return t ? sum(s.parts, p => p.got) / t : 0; };
+  const entries = Object.entries(S.sets).sort(([, a], [, b]) => (pctOf(a) >= 1) - (pctOf(b) >= 1) || pctOf(b) - pctOf(a));
   $('progress').innerHTML = entries.map(([num, s]) => {
     const tot = sum(s.parts, p => p.qty), got = sum(s.parts, p => p.got), pct = tot ? Math.floor(got / tot * 100) : 0;
     const missing = s.parts.filter(p => p.got < p.qty).sort((a, b) => a.color.localeCompare(b.color) || a.name.localeCompare(b.name));
@@ -396,6 +430,47 @@ $('reset').onclick = () => {
   for (const s of Object.values(S.sets)) for (const p of s.parts) p.got = 0;
   save(); render();
 };
+
+// ---- Set terminé : message + confettis ----
+function celebrate(num, s) {
+  const tot = sum(s.parts, p => p.qty);
+  const left = Object.values(S.sets).filter(x => missingIn(x)).length;
+  $('bravo-img').src = s.img || '';
+  $('bravo-text').innerHTML = `<b>${esc(num)} ${esc(s.name)}</b> : les ${tot} pièces sont dans la boîte.<br>`
+    + (left ? `Encore ${left} set${left > 1 ? 's' : ''} à finir.` : 'Tous tes sets sont complets, bravo !');
+  $('bravo').hidden = false;
+  $('bravo-ok').focus();
+  if (!matchMedia('(prefers-reduced-motion: reduce)').matches) confetti();
+}
+$('bravo-ok').onclick = () => $('bravo').hidden = true;
+$('bravo').onclick = e => { if (e.target === $('bravo')) $('bravo').hidden = true; };
+document.addEventListener('keydown', e => { if (e.key === 'Escape') $('bravo').hidden = true; });
+
+function confetti() {
+  const c = $('confetti'), ctx = c.getContext('2d');
+  const W = c.width = innerWidth, H = c.height = innerHeight;
+  const colors = ['#d01012', '#ffcf00', '#0055bf', '#1f9d55', '#ffffff', '#fe8a18'];
+  // petites briques 2x1 qui tombent en tournant
+  const bits = Array.from({ length: 160 }, () => ({
+    x: W / 2 + (Math.random() - .5) * W * .3, y: H * .45,
+    vx: (Math.random() - .5) * 16, vy: -Math.random() * 16 - 6,
+    r: Math.random() * 6, vr: (Math.random() - .5) * .3, s: 6 + Math.random() * 6,
+    col: colors[Math.floor(Math.random() * colors.length)],
+  }));
+  const end = performance.now() + 4000;
+  (function frame(t) {
+    ctx.clearRect(0, 0, W, H);
+    for (const b of bits) {
+      b.vy += .35; b.vx *= .99; b.x += b.vx; b.y += b.vy; b.r += b.vr;
+      ctx.save(); ctx.translate(b.x, b.y); ctx.rotate(b.r); ctx.fillStyle = b.col;
+      ctx.fillRect(-b.s, -b.s / 2, b.s * 2, b.s);
+      ctx.fillStyle = 'rgba(0,0,0,.18)';
+      ctx.fillRect(-b.s * .7, -b.s * .85, b.s * .5, b.s * .35); ctx.fillRect(b.s * .2, -b.s * .85, b.s * .5, b.s * .35);
+      ctx.restore();
+    }
+    if (t < end) requestAnimationFrame(frame); else ctx.clearRect(0, 0, W, H);
+  })(performance.now());
+}
 
 // Réouverture : on recharge l'état puis on retrouve sets, clé, recherches et dernière pièce
 load().then(v => {

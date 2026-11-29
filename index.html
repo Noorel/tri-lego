@@ -4,6 +4,13 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Tri LEGO</title>
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="theme-color" content="#d01012">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-180.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Tri LEGO">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
 <style>
   :root {
     --bg: #f4f1ea; --card: #fff; --ink: #1d1d1f; --muted: #6e6e73; --line: #e5e1d8;
@@ -303,6 +310,7 @@ $('reset').onclick = () => {
 };
 
 render();
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 </script>
 </body>
 </html>

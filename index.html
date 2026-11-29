@@ -1,0 +1,308 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tri LEGO</title>
+<style>
+  :root {
+    --bg: #f4f1ea; --card: #fff; --ink: #1d1d1f; --muted: #6e6e73; --line: #e5e1d8;
+    --red: #d01012; --yellow: #ffcf00; --green: #1f9d55; --blue: #0055bf;
+    --shadow: 0 2px 0 rgba(0,0,0,.06), 0 8px 24px rgba(0,0,0,.06);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #17171a; --card: #222226; --ink: #f2f2f2; --muted: #a0a0a8; --line: #34343a; --shadow: 0 8px 24px rgba(0,0,0,.4); }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: "Nunito", system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--ink); }
+  header {
+    background: var(--red); color: #fff; padding: 22px 16px 26px; position: relative;
+    background-image: radial-gradient(circle at 18px 18px, rgba(255,255,255,.14) 9px, transparent 10px);
+    background-size: 36px 36px;
+  }
+  header .in { max-width: 980px; margin: 0 auto; display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+  header h1 { margin: 0; font-size: 1.7em; font-weight: 900; letter-spacing: -.5px; flex: 1; }
+  header h1 span { background: var(--yellow); color: var(--ink); padding: 2px 10px; border-radius: 8px; margin-left: 6px; }
+  main { max-width: 980px; margin: -14px auto 40px; padding: 0 16px; position: relative; }
+  section { background: var(--card); border-radius: 16px; padding: 18px; margin-bottom: 18px; box-shadow: var(--shadow); }
+  h2 { margin: 0 0 12px; font-size: 1.05em; display: flex; align-items: center; gap: 8px; }
+  h2 b { background: var(--yellow); color: #1d1d1f; width: 26px; height: 26px; border-radius: 7px; display: grid; place-items: center; font-size: .85em; }
+  input[type=text], input:not([type]) {
+    font: inherit; padding: 10px 12px; border: 2px solid var(--line); border-radius: 10px; background: var(--bg); color: var(--ink); min-width: 0;
+  }
+  input:focus { outline: none; border-color: var(--blue); }
+  button, .btn {
+    font: inherit; font-weight: 700; padding: 9px 14px; border: 0; border-radius: 10px; cursor: pointer;
+    background: var(--blue); color: #fff; display: inline-flex; align-items: center; gap: 6px;
+  }
+  button:disabled { opacity: .35; cursor: default; }
+  .ghost { background: transparent; color: inherit; border: 2px solid currentColor; }
+  header .ghost { color: #fff; }
+  .small { padding: 5px 10px; font-size: .88em; }
+  .add { background: var(--green); }
+  .form { display: flex; gap: 8px; flex-wrap: wrap; }
+  .form input { flex: 1 1 200px; }
+  .muted { color: var(--muted); font-size: .9em; }
+  #msg { margin-top: 8px; min-height: 1.2em; }
+
+  .drop {
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px;
+    border: 3px dashed var(--line); border-radius: 14px; padding: 22px; cursor: pointer; text-align: center; transition: .15s;
+  }
+  .drop:hover { border-color: var(--blue); }
+  .drop .big { font-size: 2.2em; }
+  .drop input { display: none; }
+  .or { text-align: center; margin: 10px 0; }
+  #search { width: 100%; }
+
+  .cand { display: grid; grid-template-columns: 80px 1fr; gap: 12px; border-top: 1px solid var(--line); padding: 14px 0 6px; margin-top: 12px; }
+  .pimg { width: 80px; height: 80px; object-fit: contain; background: #fff; border-radius: 10px; border: 1px solid var(--line); }
+  .score { background: var(--yellow); color: #1d1d1f; border-radius: 6px; padding: 1px 7px; font-size: .8em; font-weight: 800; }
+  .line { display: flex; align-items: center; gap: 10px; padding: 8px; border-radius: 10px; flex-wrap: wrap; }
+  .line:nth-child(odd) { background: var(--bg); }
+  .line img.thumb { width: 44px; height: 34px; object-fit: contain; border-radius: 6px; background: #fff; }
+  .line .who { flex: 1; min-width: 140px; }
+  .count { font-weight: 800; font-variant-numeric: tabular-nums; }
+  .sw { display: inline-block; width: 16px; height: 16px; border-radius: 4px; border: 1px solid rgba(0,0,0,.25); vertical-align: -3px; margin-right: 4px; }
+  .done { opacity: .45; }
+  .intrus { background: var(--bg); border-radius: 10px; padding: 10px; }
+
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 16px; }
+  .set { background: var(--card); border-radius: 16px; overflow: hidden; box-shadow: var(--shadow); display: flex; flex-direction: column; }
+  .set .pic { aspect-ratio: 4/3; background: #fff; display: grid; place-items: center; position: relative; }
+  .set .pic img { max-width: 92%; max-height: 92%; object-fit: contain; }
+  .set .num { position: absolute; top: 10px; left: 10px; background: var(--red); color: #fff; font-weight: 800; padding: 3px 9px; border-radius: 8px; font-size: .85em; }
+  .set .ok { position: absolute; top: 10px; right: 10px; background: var(--green); color: #fff; font-weight: 800; padding: 3px 9px; border-radius: 8px; font-size: .85em; }
+  .set .body { padding: 14px; display: flex; flex-direction: column; gap: 10px; flex: 1; }
+  .set h3 { margin: 0; font-size: 1.05em; }
+  .bar { height: 12px; background: var(--line); border-radius: 6px; overflow: hidden; }
+  .bar div { height: 100%; background: linear-gradient(90deg, var(--yellow), var(--green)); border-radius: 6px; transition: width .3s; }
+  .stats { display: flex; justify-content: space-between; align-items: center; }
+  .pct { font-size: 1.4em; font-weight: 900; }
+  .set details { border-top: 1px solid var(--line); padding-top: 8px; }
+  .set summary { cursor: pointer; font-weight: 700; color: var(--blue); }
+  .miss { max-height: 320px; overflow: auto; margin-top: 8px; }
+  .miss .line { padding: 5px; font-size: .9em; }
+  .actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 12px; }
+  .empty { text-align: center; padding: 30px; color: var(--muted); }
+</style>
+</head>
+<body>
+<header><div class="in">
+  <h1>Tri <span>LEGO</span></h1>
+  <button class="ghost small" id="export">💾 Sauvegarder</button>
+  <label class="btn ghost small">📂 Importer<input id="import" type="file" accept=".json,application/json" hidden></label>
+</div></header>
+
+<main>
+<section>
+  <h2><b>1</b> Sets à reconstituer</h2>
+  <div class="form">
+    <input id="key" placeholder="Clé API Rebrickable">
+    <input id="setnum" placeholder="N° de set (ex : 6080)">
+    <button id="add" class="add">＋ Ajouter</button>
+  </div>
+  <div id="msg" class="muted"></div>
+</section>
+
+<section>
+  <h2><b>2</b> Identifier une pièce</h2>
+  <label class="drop" id="drop">
+    <span class="big">📷</span>
+    <strong>Prendre ou déposer une photo</strong>
+    <span class="muted">pièce seule, fond uni</span>
+    <input id="photo" type="file" accept="image/*" capture="environment">
+  </label>
+  <div class="or muted">— ou chercher —</div>
+  <input id="search" placeholder="Réf. ou nom (ex : 3001, brick 2 x 4)">
+  <div id="result"></div>
+</section>
+
+<section>
+  <h2><b>3</b> Avancement</h2>
+  <div id="progress" class="grid"></div>
+  <div class="actions"><button id="reset" class="ghost small">↺ Remettre à zéro</button></div>
+</section>
+</main>
+
+<script>
+// État : { key, sets: { "6080-1": { name, img, parts: [{pn, bl:[], name, img, color, rgb, qty, got}] } } }
+const S = load();
+function load() { try { return JSON.parse(localStorage.getItem('tri-lego')) || { key: '', sets: {} }; } catch { return { key: '', sets: {} }; } }
+function save() { try { localStorage.setItem('tri-lego', JSON.stringify(S)); } catch {} }
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const sum = (a, f) => a.reduce((t, x) => t + f(x), 0);
+
+$('key').value = S.key;
+$('key').onchange = () => { S.key = $('key').value.trim(); save(); };
+
+async function rb(path) {
+  const r = await fetch(`https://rebrickable.com/api/v3/lego/${path}${path.includes('?') ? '&' : '?'}key=${encodeURIComponent(S.key)}`);
+  if (!r.ok) throw new Error(`Rebrickable ${r.status} : ${(await r.text()).slice(0, 120)}`);
+  return r.json();
+}
+
+$('add').onclick = async () => {
+  let n = $('setnum').value.trim();
+  if (!n) return;
+  if (!n.includes('-')) n += '-1';
+  if (!S.key) return $('msg').textContent = 'Renseigne d’abord ta clé API Rebrickable.';
+  if (S.sets[n] && !confirm(`${n} est déjà là : le recharger remet son avancement à zéro. Continuer ?`)) return;
+  $('msg').textContent = 'Chargement…';
+  try {
+    const set = await rb(`sets/${n}/`);
+    const parts = [];
+    for (let url = `sets/${n}/parts/?page_size=1000&inc_part_details=1`; url;) {
+      const d = await rb(url);
+      for (const p of d.results) {
+        if (p.is_spare) continue;
+        parts.push({
+          pn: p.part.part_num, bl: p.part.external_ids?.BrickLink || [],
+          name: p.part.name, img: p.part.part_img_url,
+          color: p.color.name, rgb: p.color.rgb, qty: p.quantity, got: 0,
+        });
+      }
+      url = d.next ? d.next.split('/lego/')[1].replace(/&?key=[^&]*/, '') : null;
+    }
+    S.sets[n] = { name: set.name, img: set.set_img_url, parts };
+    save(); render();
+    $('msg').textContent = `✔ ${n} ajouté : ${sum(parts, p => p.qty)} pièces (minifigs non incluses).`;
+    $('setnum').value = '';
+  } catch (e) { $('msg').textContent = e.message; }
+};
+$('setnum').onkeydown = e => { if (e.key === 'Enter') $('add').click(); };
+
+// ---- Sauvegarde / import ----
+$('export').onclick = () => {
+  const data = { app: 'tri-lego', version: 1, date: new Date().toISOString(), sets: S.sets }; // clé API volontairement exclue
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([JSON.stringify(data, null, 1)], { type: 'application/json' }));
+  a.download = `tri-lego-${new Date().toISOString().slice(0, 10)}.json`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+};
+$('import').onchange = async () => {
+  const f = $('import').files[0];
+  $('import').value = '';
+  if (!f) return;
+  try {
+    const d = JSON.parse(await f.text());
+    const sets = d?.sets;
+    const valid = sets && typeof sets === 'object' && Object.values(sets).every(s => Array.isArray(s?.parts)
+      && s.parts.every(p => typeof p.pn === 'string' && Number.isFinite(p.qty) && Number.isFinite(p.got)));
+    if (!valid) throw new Error('Fichier invalide : ce n’est pas une sauvegarde Tri LEGO.');
+    const n = Object.keys(sets).length;
+    if (!confirm(`Importer ${n} set(s) sauvegardé(s) le ${d.date ? new Date(d.date).toLocaleString('fr-FR') : '?'} ?\nL’avancement actuel sera remplacé.`)) return;
+    S.sets = sets; save(); render(); $('result').innerHTML = '';
+    $('msg').textContent = `✔ Sauvegarde importée (${n} set(s)).`;
+  } catch (e) { alert(e.message); }
+};
+
+// ---- Photo → Brickognize ----
+async function identify(f) {
+  $('result').innerHTML = '<p class="muted">🔍 Analyse de la photo…</p>';
+  const fd = new FormData();
+  fd.append('query_image', f);
+  try {
+    const r = await fetch('https://api.brickognize.com/predict/parts/', { method: 'POST', body: fd });
+    if (!r.ok) throw new Error(`Brickognize ${r.status}`);
+    const d = await r.json();
+    showCandidates((d.items || []).slice(0, 5).map(i => ({ id: i.id, name: i.name, img: i.img_url, score: i.score })));
+  } catch (e) { $('result').innerHTML = `<p>${esc(e.message)}</p>`; }
+}
+$('photo').onchange = () => { const f = $('photo').files[0]; $('photo').value = ''; if (f) identify(f); };
+$('drop').ondragover = e => { e.preventDefault(); $('drop').style.borderColor = 'var(--blue)'; };
+$('drop').ondragleave = () => $('drop').style.borderColor = '';
+$('drop').ondrop = e => { e.preventDefault(); $('drop').style.borderColor = ''; const f = e.dataTransfer.files[0]; if (f) identify(f); };
+
+$('search').oninput = () => {
+  const q = $('search').value.trim().toLowerCase();
+  if (q.length < 2) return $('result').innerHTML = '';
+  const seen = new Map();
+  for (const s of Object.values(S.sets)) for (const p of s.parts)
+    if (p.pn.toLowerCase() === q || p.bl.includes(q) || p.name.toLowerCase().includes(q))
+      seen.set(p.pn, { id: p.pn, name: p.name, img: p.img });
+  showCandidates([...seen.values()].slice(0, 10));
+};
+
+// Lignes d'inventaire correspondant à une réf. (Rebrickable ou BrickLink)
+function matches(id) {
+  const out = [];
+  for (const [num, s] of Object.entries(S.sets))
+    s.parts.forEach((p, i) => { if (p.pn === id || p.bl.includes(id)) out.push({ num, s, p, i }); });
+  return out.sort((a, b) => a.p.color.localeCompare(b.p.color) || (b.p.qty - b.p.got) - (a.p.qty - a.p.got));
+}
+
+let lastCands = [];
+function showCandidates(cands) {
+  lastCands = cands;
+  if (!cands.length) return $('result').innerHTML = '<p class="muted">Aucune pièce reconnue.</p>';
+  $('result').innerHTML = cands.map(c => {
+    const m = matches(c.id);
+    const lines = m.length ? m.map(({ num, s, p, i }) => {
+      const left = p.qty - p.got;
+      return `<div class="line ${left ? '' : 'done'}">
+        <span><span class="sw" style="background:#${esc(p.rgb)}"></span>${esc(p.color)}</span>
+        ${s.img ? `<img class="thumb" src="${esc(s.img)}" alt="">` : ''}
+        <span class="who"><b>${esc(num)}</b> <span class="muted">${esc(s.name)}</span></span>
+        <span class="count">${p.got}/${p.qty}</span>
+        <button class="small add" data-k="${esc(num)}" data-i="${i}" data-d="1" ${left ? '' : 'disabled'}>＋1 dans ce bac</button>
+        <button class="small ghost" data-k="${esc(num)}" data-i="${i}" data-d="-1" ${p.got ? '' : 'disabled'}>−1</button>
+      </div>`;
+    }).join('') : '<div class="intrus">🚫 Pas dans tes sets : bac « intrus ».</div>';
+    return `<div class="cand"><img class="pimg" src="${esc(c.img)}" alt="">
+      <div><div><b>${esc(c.id)}</b> ${esc(c.name)} ${c.score ? `<span class="score">${Math.round(c.score * 100)} %</span>` : ''}</div>
+      ${lines}</div></div>`;
+  }).join('');
+}
+
+$('result').onclick = e => {
+  const b = e.target.closest('button[data-k]');
+  if (!b) return;
+  const p = S.sets[b.dataset.k].parts[+b.dataset.i];
+  p.got = Math.max(0, Math.min(p.qty, p.got + +b.dataset.d));
+  save(); showCandidates(lastCands); render();
+};
+
+// ---- Avancement ----
+const open = new Set();
+function render() {
+  const entries = Object.entries(S.sets);
+  $('progress').innerHTML = entries.map(([num, s]) => {
+    const tot = sum(s.parts, p => p.qty), got = sum(s.parts, p => p.got), pct = tot ? Math.floor(got / tot * 100) : 0;
+    const missing = s.parts.filter(p => p.got < p.qty).sort((a, b) => a.color.localeCompare(b.color) || a.name.localeCompare(b.name));
+    return `<article class="set">
+      <div class="pic">${s.img ? `<img src="${esc(s.img)}" alt="${esc(s.name)}" loading="lazy">` : '🧱'}
+        <span class="num">${esc(num)}</span>${got === tot && tot ? '<span class="ok">✔ Complet</span>' : ''}</div>
+      <div class="body">
+        <h3>${esc(s.name)}</h3>
+        <div class="stats"><span class="pct">${pct} %</span><span class="muted">${got} / ${tot} pièces</span></div>
+        <div class="bar"><div style="width:${pct}%"></div></div>
+        ${missing.length ? `<details data-set="${esc(num)}" ${open.has(num) ? 'open' : ''}><summary>Voir les ${sum(missing, p => p.qty - p.got)} pièces manquantes</summary>
+          <div class="miss">${missing.map(p => `<div class="line">
+            <img class="thumb" src="${esc(p.img)}" alt="" loading="lazy">
+            <span class="who"><span class="sw" style="background:#${esc(p.rgb)}"></span>${esc(p.color)}<br><span class="muted">${esc(p.pn)} ${esc(p.name)}</span></span>
+            <span class="count">×${p.qty - p.got}</span></div>`).join('')}</div></details>` : ''}
+        <div class="actions" style="margin-top:auto"><button class="ghost small" data-del="${esc(num)}">Retirer</button></div>
+      </div></article>`;
+  }).join('') || '<div class="empty">🧱 Aucun set pour l’instant : ajoute un numéro de set ci-dessus.</div>';
+}
+$('progress').addEventListener('toggle', e => {
+  const n = e.target.dataset?.set;
+  if (n) e.target.open ? open.add(n) : open.delete(n);
+}, true);
+$('progress').onclick = e => {
+  const n = e.target.dataset.del;
+  if (n && confirm(`Retirer ${n} et son avancement ?`)) { delete S.sets[n]; save(); render(); }
+};
+$('reset').onclick = () => {
+  if (!confirm('Remettre tous les compteurs à zéro ?')) return;
+  for (const s of Object.values(S.sets)) for (const p of s.parts) p.got = 0;
+  save(); render();
+};
+
+render();
+</script>
+</body>
+</html>

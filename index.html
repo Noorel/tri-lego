@@ -161,6 +161,7 @@ let searchTimer;
 $('setnum').oninput = () => {
   clearTimeout(searchTimer);
   const q = $('setnum').value.trim();
+  S.setq = $('setnum').value; save();
   if (q.length < 3 || !S.key) return $('found').innerHTML = '';
   searchTimer = setTimeout(async () => {
     try {
@@ -271,8 +272,9 @@ const norm = s => s.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
 const STOP = new Set(['de', 'du', 'des', 'la', 'le', 'les', 'en', 'a', 'avec', 'un', 'une']);
 
 $('search').oninput = () => {
+  S.q = $('search').value;
   let q = norm($('search').value.trim());
-  if (q.length < 2) return $('result').innerHTML = '';
+  if (q.length < 2) { S.last = []; save(); return $('result').innerHTML = ''; }
   const exact = q;
   // « 2x4 » ou « 2 x 4 » → « 2 x 4 », gardé comme un seul terme
   const terms = [];
@@ -297,7 +299,7 @@ function matches(id) {
 
 let lastCands = [];
 function showCandidates(cands) {
-  lastCands = cands;
+  lastCands = S.last = cands; save(); // retrouvé à la réouverture
   if (!cands.length) return $('result').innerHTML = '<p class="muted">Aucune pièce reconnue.</p>';
   $('result').innerHTML = cands.map(c => {
     const m = matches(c.id);
@@ -364,6 +366,13 @@ $('reset').onclick = () => {
 };
 
 render();
+// Réouverture : on retrouve les recherches et la dernière pièce identifiée
+$('search').value = S.q || '';
+$('setnum').value = S.setq || '';
+if (S.last?.length) showCandidates(S.last);
+if (S.setq) $('setnum').oninput();
+// Évite que le navigateur efface les données quand il manque de place (et au bout de 7 jours sur Safari)
+navigator.storage?.persist?.().catch(() => {});
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 </script>
 </body>

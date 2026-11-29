@@ -92,6 +92,11 @@
   .miss .line { padding: 5px; font-size: .9em; }
   .actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 12px; }
   .empty { text-align: center; padding: 30px; color: var(--muted); }
+  .found { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 10px; margin-top: 10px; }
+  .found button { flex-direction: column; align-items: stretch; background: var(--bg); color: var(--ink); border: 2px solid var(--line); padding: 8px; font-weight: 400; text-align: left; gap: 4px; }
+  .found button:hover { border-color: var(--blue); }
+  .found img { width: 100%; aspect-ratio: 4/3; object-fit: contain; background: #fff; border-radius: 6px; }
+  .found b { font-size: .9em; }
 </style>
 </head>
 <body>
@@ -106,10 +111,11 @@
   <h2><b>1</b> Sets à reconstituer</h2>
   <div class="form">
     <input id="key" placeholder="Clé API Rebrickable">
-    <input id="setnum" placeholder="N° de set (ex : 6080)">
+    <input id="setnum" placeholder="Nom ou n° de set (ex : castle, 6080)">
     <button id="add" class="add">＋ Ajouter</button>
   </div>
   <div id="msg" class="muted"></div>
+  <div id="found" class="found"></div>
 </section>
 
 <section>
@@ -121,7 +127,7 @@
     <input id="photo" type="file" accept="image/*" capture="environment">
   </label>
   <div class="or muted">— ou chercher —</div>
-  <input id="search" placeholder="Réf. ou nom (ex : 3001, brick 2 x 4)">
+  <input id="search" placeholder="Réf. ou description (ex : 3001, brique 2x4 rouge)">
   <div id="result"></div>
 </section>
 
@@ -142,7 +148,7 @@ const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '
 const sum = (a, f) => a.reduce((t, x) => t + f(x), 0);
 
 $('key').value = S.key;
-$('key').onchange = () => { S.key = $('key').value.trim(); save(); };
+$('key').oninput = () => { S.key = $('key').value.trim(); save(); };
 
 async function rb(path) {
   const r = await fetch(`https://rebrickable.com/api/v3/lego/${path}${path.includes('?') ? '&' : '?'}key=${encodeURIComponent(S.key)}`);
@@ -150,8 +156,27 @@ async function rb(path) {
   return r.json();
 }
 
-$('add').onclick = async () => {
-  let n = $('setnum').value.trim();
+// Recherche de set par nom (ou numéro) pendant la saisie
+let searchTimer;
+$('setnum').oninput = () => {
+  clearTimeout(searchTimer);
+  const q = $('setnum').value.trim();
+  if (q.length < 3 || !S.key) return $('found').innerHTML = '';
+  searchTimer = setTimeout(async () => {
+    try {
+      const d = await rb(`sets/?search=${encodeURIComponent(q)}&page_size=12&ordering=-num_parts`);
+      if ($('setnum').value.trim() !== q) return; // une saisie plus récente a pris le relais
+      $('found').innerHTML = d.results.length ? d.results.map(s => `<button data-set="${esc(s.set_num)}">
+          ${s.set_img_url ? `<img src="${esc(s.set_img_url)}" alt="" loading="lazy">` : ''}
+          <b>${esc(s.name)}</b><span class="muted">${esc(s.set_num)} · ${s.year} · ${s.num_parts} pcs</span></button>`).join('')
+        : '<p class="muted">Aucun set trouvé.</p>';
+    } catch (e) { $('found').innerHTML = `<p class="muted">${esc(e.message)}</p>`; }
+  }, 400);
+};
+$('found').onclick = e => { const b = e.target.closest('button[data-set]'); if (b) addSet(b.dataset.set); };
+
+$('add').onclick = () => addSet($('setnum').value.trim());
+async function addSet(n) {
   if (!n) return;
   if (!n.includes('-')) n += '-1';
   if (!S.key) return $('msg').textContent = 'Renseigne d’abord ta clé API Rebrickable.';
@@ -175,14 +200,14 @@ $('add').onclick = async () => {
     S.sets[n] = { name: set.name, img: set.set_img_url, parts };
     save(); render();
     $('msg').textContent = `✔ ${n} ajouté : ${sum(parts, p => p.qty)} pièces (minifigs non incluses).`;
-    $('setnum').value = '';
+    $('setnum').value = ''; $('found').innerHTML = '';
   } catch (e) { $('msg').textContent = e.message; }
-};
+}
 $('setnum').onkeydown = e => { if (e.key === 'Enter') $('add').click(); };
 
 // ---- Sauvegarde / import ----
 $('export').onclick = () => {
-  const data = { app: 'tri-lego', version: 1, date: new Date().toISOString(), sets: S.sets }; // clé API volontairement exclue
+  const data = { app: 'tri-lego', version: 1, date: new Date().toISOString(), key: S.key, sets: S.sets };
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob([JSON.stringify(data, null, 1)], { type: 'application/json' }));
   a.download = `tri-lego-${new Date().toISOString().slice(0, 10)}.json`;
@@ -201,7 +226,9 @@ $('import').onchange = async () => {
     if (!valid) throw new Error('Fichier invalide : ce n’est pas une sauvegarde Tri LEGO.');
     const n = Object.keys(sets).length;
     if (!confirm(`Importer ${n} set(s) sauvegardé(s) le ${d.date ? new Date(d.date).toLocaleString('fr-FR') : '?'} ?\nL’avancement actuel sera remplacé.`)) return;
-    S.sets = sets; save(); render(); $('result').innerHTML = '';
+    S.sets = sets;
+    if (typeof d.key === 'string' && d.key) $('key').value = S.key = d.key;
+    save(); render(); $('result').innerHTML = '';
     $('msg').textContent = `✔ Sauvegarde importée (${n} set(s)).`;
   } catch (e) { alert(e.message); }
 };
@@ -223,13 +250,40 @@ $('drop').ondragover = e => { e.preventDefault(); $('drop').style.borderColor = 
 $('drop').ondragleave = () => $('drop').style.borderColor = '';
 $('drop').ondrop = e => { e.preventDefault(); $('drop').style.borderColor = ''; const f = e.dataTransfer.files[0]; if (f) identify(f); };
 
+// Recherche en français : les noms Rebrickable sont en anglais, on traduit les termes courants.
+// ponytail: dictionnaire fixe, enrichir FR si un mot courant manque
+const FR = {
+  brique: 'brick', briques: 'brick', plaque: 'plate', plaques: 'plate', tuile: 'tile', lisse: 'tile', pente: 'slope', toit: 'slope',
+  rond: 'round', ronde: 'round', axe: 'axle', essieu: 'axle', goupille: 'pin', epingle: 'pin', roue: 'wheel', pneu: 'tire', jante: 'wheel',
+  porte: 'door', fenetre: 'window', vitre: 'glass', tete: 'head', bras: 'arm', jambe: 'leg', jambes: 'legs', torse: 'torso', cheveux: 'hair',
+  casque: 'helmet', chapeau: 'hat', charniere: 'hinge', support: 'bracket', equerre: 'bracket', arche: 'arch', arc: 'arch', cone: 'cone',
+  barre: 'bar', engrenage: 'gear', poutre: 'beam', cylindre: 'cylinder', inverse: 'inverted', inversee: 'inverted', incurve: 'curved',
+  incurvee: 'curved', courbe: 'curved', coin: 'corner', angle: 'corner', panneau: 'panel', plot: 'stud', plots: 'stud', tenon: 'stud',
+  tenons: 'stud', grille: 'grille', antenne: 'antenna', drapeau: 'flag', echelle: 'ladder', cloture: 'fence', barriere: 'fence',
+  plante: 'plant', feuille: 'leaf', fleur: 'flower', arbre: 'tree', epee: 'sword', arme: 'weapon', bouclier: 'shield', lance: 'lance',
+  cheval: 'horse', chaine: 'chain', corde: 'string', aile: 'wing', moteur: 'engine', volant: 'steering', siege: 'seat', chaise: 'chair',
+  // couleurs
+  rouge: 'red', bleu: 'blue', bleue: 'blue', jaune: 'yellow', vert: 'green', verte: 'green', noir: 'black', noire: 'black', blanc: 'white',
+  blanche: 'white', gris: 'gray', grise: 'gray', marron: 'brown', brun: 'brown', orange: 'orange', rose: 'pink', violet: 'purple',
+  beige: 'tan', transparent: 'trans', transparente: 'trans', dore: 'gold', argent: 'silver', clair: 'light', fonce: 'dark', foncee: 'dark',
+};
+const norm = s => s.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
+const STOP = new Set(['de', 'du', 'des', 'la', 'le', 'les', 'en', 'a', 'avec', 'un', 'une']);
+
 $('search').oninput = () => {
-  const q = $('search').value.trim().toLowerCase();
+  let q = norm($('search').value.trim());
   if (q.length < 2) return $('result').innerHTML = '';
+  const exact = q;
+  // « 2x4 » ou « 2 x 4 » → « 2 x 4 », gardé comme un seul terme
+  const terms = [];
+  q = q.replace(/(\d+)\s*x\s*(\d+)(?:\s*x\s*(\d+))?/g, (_, a, b, c) => { terms.push(`${a} x ${b}${c ? ` x ${c}` : ''}`); return ' '; });
+  for (const w of q.split(/\s+/)) if (w && !STOP.has(w)) terms.push(FR[w] || w);
   const seen = new Map();
-  for (const s of Object.values(S.sets)) for (const p of s.parts)
-    if (p.pn.toLowerCase() === q || p.bl.includes(q) || p.name.toLowerCase().includes(q))
+  for (const s of Object.values(S.sets)) for (const p of s.parts) {
+    const hay = norm(`${p.name} ${p.color}`);
+    if (p.pn.toLowerCase() === exact || p.bl.includes(exact) || (terms.length && terms.every(t => hay.includes(t))))
       seen.set(p.pn, { id: p.pn, name: p.name, img: p.img });
+  }
   showCandidates([...seen.values()].slice(0, 10));
 };
 

@@ -1,6 +1,6 @@
 // Réseau d'abord pour les fichiers de l'app, cache en secours (ouverture hors ligne).
 // Les appels Rebrickable / Brickognize ne passent pas par ici : ils ont besoin du réseau.
-const CACHE = 'tri-lego';
+const CACHE = 'tri-lego-v2';
 const FILES = ['./', 'index.html', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'icon-180.png'];
 
 self.addEventListener('install', e => {

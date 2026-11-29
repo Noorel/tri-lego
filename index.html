@@ -91,6 +91,8 @@
   .miss { max-height: 320px; overflow: auto; margin-top: 8px; }
   .miss .line { padding: 5px; font-size: .9em; }
   .actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 12px; }
+  .saved { font-size: .8em; opacity: .9; width: 100%; order: 9; }
+  .saved.err { background: var(--yellow); color: #1d1d1f; padding: 4px 8px; border-radius: 6px; font-weight: 700; opacity: 1; }
   .empty { text-align: center; padding: 30px; color: var(--muted); }
   .found { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 10px; margin-top: 10px; }
   .found button { flex-direction: column; align-items: stretch; background: var(--bg); color: var(--ink); border: 2px solid var(--line); padding: 8px; font-weight: 400; text-align: left; gap: 4px; }
@@ -102,6 +104,7 @@
 <body>
 <header><div class="in">
   <h1>Tri <span>LEGO</span></h1>
+  <span id="saved" class="saved" aria-live="polite"></span>
   <button class="ghost small" id="export">💾 Sauvegarder</button>
   <label class="btn ghost small">📂 Importer<input id="import" type="file" accept=".json,application/json" hidden></label>
 </div></header>
@@ -140,14 +143,43 @@
 
 <script>
 // État : { key, sets: { "6080-1": { name, img, parts: [{pn, bl:[], name, img, color, rgb, qty, got}] } } }
-const S = load();
-function load() { try { return JSON.parse(localStorage.getItem('tri-lego')) || { key: '', sets: {} }; } catch { return { key: '', sets: {} }; } }
-function save() { try { localStorage.setItem('tri-lego', JSON.stringify(S)); } catch {} }
+// Stockage navigateur : IndexedDB (pas de limite de 5 Mo), localStorage en secours.
+const S = { key: '', sets: {} };
+const dbp = new Promise((res, rej) => {
+  const r = indexedDB.open('tri-lego', 1);
+  r.onupgradeneeded = () => r.result.createObjectStore('kv');
+  r.onsuccess = () => res(r.result);
+  r.onerror = () => rej(r.error);
+});
+async function idb(mode, fn) {
+  const db = await dbp;
+  return new Promise((res, rej) => {
+    const t = db.transaction('kv', mode), q = fn(t.objectStore('kv'));
+    t.oncomplete = () => res(q.result);
+    t.onerror = t.onabort = () => rej(t.error);
+  });
+}
+async function load() {
+  try { const v = await idb('readonly', s => s.get('state')); if (v) return v; } catch {}
+  try { return JSON.parse(localStorage.getItem('tri-lego')) || {}; } catch { return {}; } // ancienne version
+}
+function save() {
+  const snap = structuredClone(S);
+  idb('readwrite', s => s.put(snap, 'state'))
+    .then(() => { try { localStorage.removeItem('tri-lego'); } catch {} savedOk(); })
+    .catch(() => {
+      try { localStorage.setItem('tri-lego', JSON.stringify(snap)); savedOk(); }
+      catch { $('saved').className = 'saved err'; $('saved').textContent = '⚠ Enregistrement impossible : fais 💾 Sauvegarder'; }
+    });
+}
+function savedOk() {
+  $('saved').className = 'saved';
+  $('saved').textContent = `✔ Enregistré dans ce navigateur à ${new Date().toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })}`;
+}
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const sum = (a, f) => a.reduce((t, x) => t + f(x), 0);
 
-$('key').value = S.key;
 $('key').oninput = () => { S.key = $('key').value.trim(); save(); };
 
 async function rb(path) {
@@ -365,12 +397,17 @@ $('reset').onclick = () => {
   save(); render();
 };
 
-render();
-// Réouverture : on retrouve les recherches et la dernière pièce identifiée
-$('search').value = S.q || '';
-$('setnum').value = S.setq || '';
-if (S.last?.length) showCandidates(S.last);
-if (S.setq) $('setnum').oninput();
+// Réouverture : on recharge l'état puis on retrouve sets, clé, recherches et dernière pièce
+load().then(v => {
+  Object.assign(S, v);
+  S.sets ||= {};
+  $('key').value = S.key || '';
+  $('search').value = S.q || '';
+  $('setnum').value = S.setq || '';
+  render();
+  if (S.last?.length) showCandidates(S.last);
+  if (S.setq) $('setnum').oninput();
+});
 // Évite que le navigateur efface les données quand il manque de place (et au bout de 7 jours sur Safari)
 navigator.storage?.persist?.().catch(() => {});
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});

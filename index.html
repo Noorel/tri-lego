@@ -90,6 +90,10 @@
   .set summary { cursor: pointer; font-weight: 700; color: var(--blue); }
   .miss { max-height: 320px; overflow: auto; margin-top: 8px; }
   .miss .line { padding: 5px; font-size: .9em; }
+  .miss button.line { width: 100%; background: transparent; color: inherit; font-weight: 400; text-align: left; border: 2px solid transparent; flex-wrap: nowrap; }
+  .miss button.line:nth-child(odd) { background: var(--bg); }
+  .miss button.line:hover, .miss button.line:focus-visible { border-color: var(--green); }
+  .miss .plus { background: var(--green); color: #fff; border-radius: 6px; padding: 2px 8px; font-weight: 800; font-size: .85em; flex-shrink: 0; }
   .actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 12px; }
   .line.tip { outline: 2px solid var(--yellow); }
   .badge { display: inline-block; margin-top: 3px; background: var(--yellow); color: #1d1d1f; border-radius: 6px; padding: 1px 7px; font-size: .8em; font-weight: 800; }
@@ -384,12 +388,14 @@ function showCandidates(cands) {
 
 $('result').onclick = e => {
   const b = e.target.closest('button[data-k]');
-  if (!b) return;
-  const s = S.sets[b.dataset.k], p = s.parts[+b.dataset.i];
+  if (b) bump(b.dataset.k, +b.dataset.i, +b.dataset.d);
+};
+function bump(k, i, d) {
+  const s = S.sets[k], p = s.parts[i];
   const wasMissing = missingIn(s);
-  p.got = Math.max(0, Math.min(p.qty, p.got + +b.dataset.d));
+  p.got = Math.max(0, Math.min(p.qty, p.got + d));
   save(); showCandidates(lastCands); render();
-  if (wasMissing && !missingIn(s)) celebrate(b.dataset.k, s);
+  if (wasMissing && !missingIn(s)) celebrate(k, s);
 };
 
 // ---- Avancement ----
@@ -400,7 +406,8 @@ function render() {
   const entries = Object.entries(S.sets).sort(([, a], [, b]) => (pctOf(a) >= 1) - (pctOf(b) >= 1) || pctOf(b) - pctOf(a));
   $('progress').innerHTML = entries.map(([num, s]) => {
     const tot = sum(s.parts, p => p.qty), got = sum(s.parts, p => p.got), pct = tot ? Math.floor(got / tot * 100) : 0;
-    const missing = s.parts.filter(p => p.got < p.qty).sort((a, b) => a.color.localeCompare(b.color) || a.name.localeCompare(b.name));
+    const missing = s.parts.map((p, i) => ({ ...p, i })).filter(p => p.got < p.qty)
+      .sort((a, b) => a.color.localeCompare(b.color) || a.name.localeCompare(b.name));
     return `<article class="set">
       <div class="pic">${s.img ? `<img src="${esc(s.img)}" alt="${esc(s.name)}" loading="lazy">` : '🧱'}
         <span class="num">${esc(num)}</span>${got === tot && tot ? '<span class="ok">✔ Complet</span>' : ''}</div>
@@ -409,10 +416,11 @@ function render() {
         <div class="stats"><span class="pct">${pct} %</span><span class="muted">${got} / ${tot} pièces</span></div>
         <div class="bar"><div style="width:${pct}%"></div></div>
         ${missing.length ? `<details data-set="${esc(num)}" ${open.has(num) ? 'open' : ''}><summary>Voir les ${sum(missing, p => p.qty - p.got)} pièces manquantes</summary>
-          <div class="miss">${missing.map(p => `<div class="line">
+          <div class="miss">${missing.map(p => `<button class="line" data-k="${esc(num)}" data-i="${p.i}" data-d="1"
+              title="Ajouter 1 × ${esc(p.name)} (${esc(p.color)}) à ${esc(num)}">
             <img class="thumb" src="${esc(p.img)}" alt="" loading="lazy">
             <span class="who"><span class="sw" style="background:#${esc(p.rgb)}"></span>${esc(p.color)}<br><span class="muted">${esc(p.pn)} ${esc(p.name)}</span></span>
-            <span class="count">×${p.qty - p.got}</span></div>`).join('')}</div></details>` : ''}
+            <span class="count">${p.got}/${p.qty}</span><span class="plus">＋1</span></button>`).join('')}</div></details>` : ''}
         <div class="actions" style="margin-top:auto"><button class="ghost small" data-del="${esc(num)}">Retirer</button></div>
       </div></article>`;
   }).join('') || '<div class="empty">🧱 Aucun set pour l’instant : ajoute un numéro de set ci-dessus.</div>';
@@ -422,6 +430,15 @@ $('progress').addEventListener('toggle', e => {
   if (n) e.target.open ? open.add(n) : open.delete(n);
 }, true);
 $('progress').onclick = e => {
+  const b = e.target.closest('button[data-k]');
+  if (b) {
+    // garder la position de défilement de la liste après le rafraîchissement
+    const box = () => $('progress').querySelector(`details[data-set="${CSS.escape(b.dataset.k)}"] .miss`);
+    const top = box()?.scrollTop || 0;
+    bump(b.dataset.k, +b.dataset.i, 1);
+    if (box()) box().scrollTop = top;
+    return;
+  }
   const n = e.target.dataset.del;
   if (n && confirm(`Retirer ${n} et son avancement ?`)) { delete S.sets[n]; save(); render(); }
 };

@@ -432,6 +432,8 @@ $('progress').addEventListener('toggle', e => {
 $('progress').onclick = e => {
   const b = e.target.closest('button[data-k]');
   if (b) {
+    const p = S.sets[b.dataset.k].parts[+b.dataset.i];
+    if (!confirm(`Ajouter 1 × ${p.name} (${p.color}) dans le sac ${b.dataset.k} ?\n\nDéjà dans le sac : ${p.got}/${p.qty}`)) return;
     // garder la position de défilement de la liste après le rafraîchissement
     const box = () => $('progress').querySelector(`details[data-set="${CSS.escape(b.dataset.k)}"] .miss`);
     const top = box()?.scrollTop || 0;

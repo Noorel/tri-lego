@@ -508,7 +508,9 @@ async function segment(file) {
   });
   const overlay = ov.toDataURL('image/jpeg', .75);
   if (!boxes.length || boxes.length > 40) return { count: boxes.length, overlay, pieces: [] };
-  // Découpes en pleine résolution, pièce détourée sur fond blanc : le bois autour faussait la couleur détectée
+  // Découpes en pleine résolution : la pièce en couleur sur la photo passée en gris. Le bois en couleur
+  // faussait la couleur détectée ; un fond blanc uni faisait perdre la forme à Brickognize (bords, ombre :
+  // rond 1x1 noir reconnu à 63 % au lieu de 85 %, pente jaune pas reconnue du tout)
   const toBlob = (c, q) => new Promise(r => c.toBlob(r, 'image/jpeg', q));
   const pieces = await Promise.all(boxes.map(async box => {
     const [x0, y0, x1, y1] = box;
@@ -534,7 +536,13 @@ async function segment(file) {
     ctx.globalCompositeOperation = 'destination-in';
     ctx.drawImage(cut, sx * sc, sy * sc, sw * sc, sh * sc, 0, 0, c.width, c.height);
     ctx.globalCompositeOperation = 'destination-over';
-    ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height);
+    // (gris calculé à la main : ctx.filter n'existe pas sur les anciens Safari iOS)
+    const gc = mkCanvas(c.width, c.height), gx = gc.getContext('2d');
+    gx.drawImage(bmp, sx, sy, sw, sh, 0, 0, c.width, c.height);
+    const gd = gx.getImageData(0, 0, c.width, c.height), a = gd.data;
+    for (let i = 0; i < a.length; i += 4) a[i] = a[i + 1] = a[i + 2] = a[i] * .3 + a[i + 1] * .59 + a[i + 2] * .11;
+    gx.putImageData(gd, 0, 0);
+    ctx.drawImage(gc, 0, 0);
     const t = mkCanvas(96, Math.max(1, Math.round(96 * sh / sw)));
     t.getContext('2d').drawImage(c, 0, 0, t.width, t.height);
     return { blob: await toBlob(c, .9), thumb: t.toDataURL('image/jpeg', .8), seen };

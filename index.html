@@ -328,6 +328,8 @@ async function identify(f, whole = false) {
     const seg = whole ? null : await segment(f).catch(e => ({ count: 0, pieces: [], error: e.message }));
     lastSeg = seg && { ...seg, whole };
     const pieces = seg?.pieces || [];
+    // Une seule pièce repérée : on analyse sa découpe (sans la tasse ni la table autour) ; aucune : la photo entière
+    if (pieces.length === 1) return showCandidates((await predict(pieces[0].blob)).slice(0, 5).map((c, k) => k ? c : { ...c, crop: pieces[0].thumb }));
     if (pieces.length < 2) return showCandidates((await predict(f)).slice(0, 5));
     // Plusieurs pièces : on reconnaît chaque découpe, 3 à la fois
     let done = 0;
@@ -391,15 +393,32 @@ async function segment(file) {
     if (keep.length < 50) break;
     plane = fit(keep);
   }
-  // Masque « pièce », élargi de 2 px pour recoller reflets et tenons
-  let mask = new Uint8Array(w * h);
-  for (let i = 0; i < w * h; i++) mask[i] = resid(plane, i) > T;
-  for (let pass = 0; pass < 2; pass++) {
-    const m2 = new Uint8Array(w * h);
-    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const i = y * w + x;
-      m2[i] = mask[i] || (x > 0 && mask[i - 1]) || (x < w - 1 && mask[i + 1]) || (y > 0 && mask[i - w]) || (y < h - 1 && mask[i + w]); }
-    mask = m2;
+  // Masque « pièce ». Une ombre garde la teinte du fond en plus sombre : on compare donc la teinte
+  // (part de rouge/vert/bleu) et on ne retient la luminosité que pour les écarts francs
+  // (pièce nettement plus claire que le fond, ou noire).
+  const bgAt = i => { const f = basis(i); return plane.map(c => c.reduce((t, v, k) => t + v * f[k], 0)); };
+  const chroma = new Float32Array(w * h), ratio = new Float32Array(w * h);
+  for (let i = 0; i < w * h; i++) {
+    const q = bgAt(i), r = px[i * 4], g = px[i * 4 + 1], b = px[i * 4 + 2];
+    const Ip = r + g + b + 1, Iq = q[0] + q[1] + q[2] + 1;
+    ratio[i] = Ip / Iq;
+    chroma[i] = Ip < 90 ? 0 : Math.hypot(r / Ip - q[0] / Iq, g / Ip - q[1] / Iq, b / Ip - q[2] / Iq);
   }
+  const cs = sample.map(i => chroma[i]).sort((a, b) => a - b);
+  const Tc = Math.max(.05, cs[cs.length >> 1] * 3 + .03);
+  let mask = new Uint8Array(w * h);
+  // (pas de critère « plus clair que le fond » : les lattes claires du bois le déclenchent partout)
+  for (let i = 0; i < w * h; i++) mask[i] = chroma[i] > Tc || ratio[i] < .3;
+  // Retirer les points isolés (grain du bois), puis élargir de 2 px pour recoller reflets et tenons
+  const morph = (m, grow) => {
+    const out = new Uint8Array(w * h);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      const i = y * w + x, nb = [x > 0 ? m[i - 1] : 0, x < w - 1 ? m[i + 1] : 0, y > 0 ? m[i - w] : 0, y < h - 1 ? m[i + w] : 0];
+      out[i] = grow ? m[i] || nb.some(Boolean) : m[i] && nb.filter(Boolean).length >= 3;
+    }
+    return out;
+  };
+  mask = morph(morph(morph(morph(mask, false), true), true), true);
   // Zones connexes → boîtes englobantes
   const seen = new Uint8Array(w * h);
   let boxes = [];
@@ -413,8 +432,10 @@ async function segment(file) {
       for (const j of [x > 0 ? i - 1 : -1, x < w - 1 ? i + 1 : -1, i - w, i + w])
         if (j >= 0 && j < w * h && mask[j] && !seen[j]) { seen[j] = 1; stack.push(j); }
     }
-    const huge = (x1 - x0) > w * .9 || (y1 - y0) > h * .9; // fond, bord de table ou veine de bois : pas une pièce
-    if (n >= Math.max(30, w * h * .0015) && !huge) boxes.push([x0, y0, x1, y1]);
+    // Ce qui touche le bord de la photo (tasse, bord de table, veine de bois) n'est pas une pièce à trier :
+    // les pièces doivent être entièrement dans le cadre
+    const edge = x0 <= 1 || y0 <= 1 || x1 >= w - 2 || y1 >= h - 2;
+    if (n >= Math.max(30, w * h * .0015) && !edge) boxes.push([x0, y0, x1, y1]);
   }
   // Fusionner les boîtes qui se chevauchent (pièce avec un trou, reflet séparé)
   for (let merged = true; merged;) {
@@ -440,7 +461,7 @@ async function segment(file) {
     ox.fillStyle = '#1d1d1f'; ox.fillText(k + 1, x0 * f + 6, y0 * f - 4);
   });
   const overlay = ov.toDataURL('image/jpeg', .75);
-  if (boxes.length < 2 || boxes.length > 40) return { count: boxes.length, overlay, pieces: [] };
+  if (!boxes.length || boxes.length > 40) return { count: boxes.length, overlay, pieces: [] };
   // Découpes en pleine résolution
   const toBlob = (c, q) => new Promise(r => c.toBlob(r, 'image/jpeg', q));
   const pieces = await Promise.all(boxes.map(async ([x0, y0, x1, y1]) => {
@@ -519,7 +540,8 @@ function showCandidates(cands) {
   // Aperçu des zones repérées : ouvert si plusieurs pièces, replié sinon (pour comprendre un raté)
   const seg = lastSeg, segInfo = !seg ? '' : seg.error ? `découpage impossible sur ce navigateur (${esc(seg.error)})`
     : seg.count > 40 ? `${seg.count} zones repérées : fond trop chargé, la photo est analysée en entier`
-    : seg.count < 2 ? `${seg.count} zone repérée : la photo est analysée comme une seule pièce` : `${seg.count} pièces repérées`;
+    : seg.count === 0 ? 'aucune pièce repérée au centre : la photo est analysée en entier'
+    : seg.count === 1 ? '1 pièce repérée' : `${seg.count} pièces repérées`;
   const preview = seg?.overlay ? `<details class="seg" ${multi ? 'open' : ''}><summary>📸 ${segInfo}</summary>
       <img src="${seg.overlay}" alt="Zones repérées sur ta photo"></details>` : seg ? `<p class="muted">📸 ${segInfo}</p>` : '';
   $('result').innerHTML = preview + (multi && lastFile ? '<p><button class="ghost small" id="whole">C’est une seule pièce : analyser la photo entière</button></p>' : '')

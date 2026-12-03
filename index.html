@@ -117,6 +117,10 @@
   .more > summary { cursor: pointer; display: inline-block; margin: 6px 0; padding: 6px 12px; border: 1px solid var(--line); border-radius: 8px; list-style: none; }
   .more[open] > summary { display: none; }
   .grp.best > summary { color: var(--green); }
+  .cimg { width: 40px; height: 40px; object-fit: contain; background: #fff; border-radius: 6px; border: 1px solid var(--line); cursor: zoom-in; flex-shrink: 0; }
+  #zoom { border: 0; border-radius: 14px; padding: 12px; background: #fff; color: #1d1d1f; text-align: center; max-width: 92vw; }
+  #zoom::backdrop { background: rgba(0, 0, 0, .6); }
+  #zoom img { width: min(320px, 80vw); height: min(320px, 80vw); object-fit: contain; display: block; }
   .badge { display: inline-block; margin-top: 3px; background: var(--yellow); color: #1d1d1f; border-radius: 6px; padding: 1px 7px; font-size: .8em; font-weight: 800; }
   #confetti { position: fixed; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 30; }
   .bravo { position: fixed; inset: 0; z-index: 20; background: rgba(0,0,0,.55); display: grid; place-items: center; padding: 16px; }
@@ -179,6 +183,7 @@
 </main>
 
 <canvas id="confetti" aria-hidden="true"></canvas>
+<dialog id="zoom"><img alt=""><b></b><br><small>Touche pour fermer</small></dialog>
 <div id="bravo" class="bravo" hidden role="dialog" aria-modal="true" aria-labelledby="bravo-title">
   <div class="bravo-card">
     <img id="bravo-img" alt="">
@@ -664,6 +669,7 @@ function showCandidates(cands) {
       const todo = g.items.filter(x => x.p.got < x.p.qty).length;
       return `<details class="grp ${gi || !ranked ? '' : 'best'}" ${gi < 2 ? 'open' : ''}><summary class="lc">
         <span class="swl" style="background:#${esc(g.p.rgb)}"></span>
+        ${g.p.img ? `<img class="cimg" src="${esc(g.p.img)}" loading="lazy" alt="La pièce en ${esc(g.color)}" title="Voir en grand" data-zoom="${esc(g.color)}">` : ''}
         <span>${gi || !ranked ? '' : '🎯 '}${esc(g.color)}<br><span class="muted">${ranked ? `proche à ${Math.round(fit(g.p) * 100)} % · ` : ''}${todo ? `${todo} set${todo > 1 ? 's' : ''} à compléter` : 'complet'}</span></span>
       </summary>${g.items.map(line).join('')}</details>`;
     };
@@ -683,6 +689,17 @@ function showCandidates(cands) {
     + (bad.length ? `<details class="more" ${bad.length === cands.length ? 'open' : ''}><summary class="ghost small">${bad.length > 1 ? `${bad.length} zones non reconnues` : '1 zone non reconnue'} (reflet, bout de table, pièce floue ?)</summary>${bad.map(card).join('')}</details>` : '');
   $('whole')?.addEventListener('click', () => identify(lastFile, true));
 }
+// Image Rebrickable de la pièce dans une couleur (déjà enregistrée avec le set) : en grand au toucher,
+// sans replier/déplier la ligne de couleur
+$('result').addEventListener('click', e => {
+  const im = e.target.closest('[data-zoom]');
+  if (!im || !$('zoom').showModal) return;
+  e.preventDefault();
+  $('zoom').querySelector('img').src = im.src;
+  $('zoom').querySelector('b').textContent = im.dataset.zoom;
+  $('zoom').showModal();
+});
+$('zoom').onclick = () => $('zoom').close();
 const normColor = s => String(s).toLowerCase().replace(/[^a-z0-9]/g, '');
 // Écart de teinte entre la couleur mesurée sur la photo et une couleur officielle « RRGGBB » :
 // la photo est souvent sous- ou sur-exposée, on ramène donc d'abord la mesure à la luminosité

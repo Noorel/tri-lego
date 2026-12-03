@@ -399,22 +399,29 @@ async function segment(file) {
     if (keep.length < 50) break;
     plane = fit(keep);
   }
-  // Masque « pièce ». Une ombre garde la teinte du fond en plus sombre : on compare donc la teinte
-  // (part de rouge/vert/bleu) et on ne retient la luminosité que pour les écarts francs
-  // (pièce nettement plus claire que le fond, ou noire).
+  // Masque « pièce ». On compare la teinte (part de rouge/vert/bleu) à celle du fond, en deux axes :
+  // - « along » : plus ou moins saturé que le fond, dans sa teinte. Ombre et soleil sur le bois le
+  //   rendent plus saturé (+1 à +4), une pièce grise ou blanche le rend neutre (vers -1) ;
+  // - « perp » : une autre teinte (vert, bleu…).
+  // Pièce = autre teinte, ou nettement moins saturée, ou beaucoup plus saturée et pas dans l'ombre
+  // (jaune, orange), ou noire. Valeurs réglées sur une vraie photo de table en bois au soleil.
   const bgAt = i => { const f = basis(i); return plane.map(c => c.reduce((t, v, k) => t + v * f[k], 0)); };
-  const chroma = new Float32Array(w * h), ratio = new Float32Array(w * h);
+  const along = new Float32Array(w * h), perp = new Float32Array(w * h), ratio = new Float32Array(w * h);
   for (let i = 0; i < w * h; i++) {
     const q = bgAt(i), r = px[i * 4], g = px[i * 4 + 1], b = px[i * 4 + 2];
     const Ip = r + g + b + 1, Iq = q[0] + q[1] + q[2] + 1;
     ratio[i] = Ip / Iq;
-    chroma[i] = Ip < 90 ? 0 : Math.hypot(r / Ip - q[0] / Iq, g / Ip - q[1] / Iq, b / Ip - q[2] / Iq);
+    if (Ip < 90) continue; // trop sombre pour juger la teinte (le noir est pris par ratio)
+    const d = [r / Ip - q[0] / Iq, g / Ip - q[1] / Iq, b / Ip - q[2] / Iq], u = q.map(v => v / Iq - 1 / 3);
+    const n2 = u[0] ** 2 + u[1] ** 2 + u[2] ** 2;
+    if (n2 < 4e-4) { perp[i] = Math.hypot(...d); continue; } // fond presque gris : pas d'axe de saturation
+    const a = (d[0] * u[0] + d[1] * u[1] + d[2] * u[2]) / n2;
+    along[i] = a; perp[i] = Math.hypot(d[0] - a * u[0], d[1] - a * u[1], d[2] - a * u[2]);
   }
-  const cs = sample.map(i => chroma[i]).sort((a, b) => a - b);
+  const cs = sample.map(i => perp[i]).sort((a, b) => a - b);
   const Tc = Math.max(.05, cs[cs.length >> 1] * 3 + .03);
   let mask = new Uint8Array(w * h);
-  // (pas de critère « plus clair que le fond » : les lattes claires du bois le déclenchent partout)
-  for (let i = 0; i < w * h; i++) mask[i] = chroma[i] > Tc || ratio[i] < .3;
+  for (let i = 0; i < w * h; i++) mask[i] = perp[i] > Tc || along[i] < -.55 || (along[i] > 4 && ratio[i] > .45) || ratio[i] < .3;
   // Retirer les points isolés (grain du bois), puis élargir d'1 px pour recoller les fissures
   // (pas plus : deux pièces à quelques millimètres l'une de l'autre se collaient)
   const morph = (m, grow) => {
@@ -425,7 +432,15 @@ async function segment(file) {
     }
     return out;
   };
-  const core = morph(morph(mask, false), true); // la pièce elle-même, sans la marge
+  // Boucher les trous (entre les tenons d'une plaque grise, reflets) : tout le « fond » non relié au bord
+  const fill = m => {
+    const out = Uint8Array.from(m, v => 1 - v), st = [];
+    for (let i = 0; i < w * h; i++) { const x = i % w, y = i / w | 0; if (out[i] && (x === 0 || y === 0 || x === w - 1 || y === h - 1)) { out[i] = 0; st.push(i); } }
+    while (st.length) { const i = st.pop(), x = i % w;
+      for (const j of [x > 0 ? i - 1 : -1, x < w - 1 ? i + 1 : -1, i - w, i + w]) if (j >= 0 && j < w * h && out[j]) { out[j] = 0; st.push(j); } }
+    return out.map((v, i) => v | m[i]); // restés à 1 = trous enfermés
+  };
+  const core = fill(morph(morph(mask, false), true)); // la pièce elle-même, sans la marge
   mask = morph(core, true);
   // Zones connexes → boîtes englobantes
   const seen = new Uint8Array(w * h), lab = new Int32Array(w * h).fill(-1);
@@ -443,26 +458,42 @@ async function segment(file) {
     // Ce qui touche le bord de la photo (tasse, bord de table, veine de bois) n'est pas une pièce à trier :
     // les pièces doivent être entièrement dans le cadre
     const edge = x0 <= 1 || y0 <= 1 || x1 >= w - 2 || y1 >= h - 2;
-    if (n >= Math.max(30, w * h * .0015) && !edge) boxes.push(Object.assign([x0, y0, x1, y1], { ids: [comp], n }));
+    // les petits bouts (tenon détaché, reflet, grain du bois) sont gardés pour l'étape de recollage ;
+    // le tri par taille se fait après
+    if (n >= 15 && !edge) boxes.push(Object.assign([x0, y0, x1, y1], { ids: [comp], n }));
     comp++;
   }
   // Recoller les morceaux d'une même pièce (reflet ou tenon détaché, pièce à trou) : seulement un petit
-  // fragment collé à une zone, ou une zone presque entièrement dans la boîte d'une autre. Deux vraies
-  // pièces voisines ont souvent des boîtes qui se chevauchent (pièces de biais) : on ne les fusionne pas.
+  // fragment à moins de 3 px d'une zone (pixels, pas boîtes : une petite pièce posée près d'une grande
+  // reste à part), ou une zone presque entièrement dans la boîte d'une autre. Deux vraies pièces voisines
+  // ont souvent des boîtes qui se chevauchent (pièces de biais) : on ne les fusionne pas.
   const area = B => (B[2] - B[0] + 1) * (B[3] - B[1] + 1);
   const inter = (A, B) => Math.max(0, Math.min(A[2], B[2]) - Math.max(A[0], B[0]) + 1) * Math.max(0, Math.min(A[3], B[3]) - Math.max(A[1], B[1]) + 1);
+  const touch = (A, B) => {
+    for (let y = A[1]; y <= A[3]; y++) for (let x = A[0]; x <= A[2]; x++) {
+      if (!A.ids.includes(lab[y * w + x])) continue;
+      for (let dy = -3; dy <= 3; dy++) for (let dx = -3; dx <= 3; dx++) {
+        const X = x + dx, Y = y + dy;
+        if (X >= 0 && X < w && Y >= 0 && Y < h && B.ids.includes(lab[Y * w + X])) return true;
+      }
+    }
+    return false;
+  };
   for (let merged = true; merged;) {
     merged = false;
     for (let a = 0; a < boxes.length && !merged; a++) for (let b = a + 1; b < boxes.length; b++) {
       const A = boxes[a], B = boxes[b];
       const near = A[0] - 3 <= B[2] && B[0] - 3 <= A[2] && A[1] - 3 <= B[3] && B[1] - 3 <= A[3];
-      const piece = Math.min(A.n, B.n) < .25 * Math.max(A.n, B.n) || inter(A, B) > .7 * Math.min(area(A), area(B));
-      if (near && piece) {
+      const [S, L] = A.n < B.n ? [A, B] : [B, A];
+      if (near && (inter(A, B) > .7 * Math.min(area(A), area(B)) || S.n < .25 * L.n && touch(S, L))) {
         boxes[a] = Object.assign([Math.min(A[0], B[0]), Math.min(A[1], B[1]), Math.max(A[2], B[2]), Math.max(A[3], B[3])], { ids: [...A.ids, ...B.ids], n: A.n + B.n });
         boxes.splice(b, 1); merged = true; break;
       }
     }
   }
+  // Assez grand (0,06 % de la photo : un carreau 1x1 vu de loin passe) et assez plein : des miettes de
+  // grain de bois recollées entre elles couvrent mal leur boîte, une pièce même en biais la remplit
+  boxes = boxes.filter(B => B.n >= Math.max(30, w * h * .0006) && B.n > .3 * area(B));
   const cy = B => (B[1] + B[3]) / 2;
   boxes.sort((A, B) => Math.abs(cy(A) - cy(B)) > h * .15 ? cy(A) - cy(B) : A[0] - B[0]);
   // Aperçu : la photo avec les zones repérées numérotées

@@ -62,7 +62,14 @@
   .or { text-align: center; margin: 10px 0; }
   #search { width: 100%; }
 
-  .cand { display: grid; grid-template-columns: 80px 1fr; gap: 12px; border-top: 1px solid var(--line); padding: 14px 0 6px; margin-top: 12px; }
+  .cand { display: grid; grid-template-columns: auto 1fr; gap: 12px; border-top: 1px solid var(--line); padding: 14px 0 6px; margin-top: 12px; }
+  .cand > div { min-width: 0; }
+  .pics { display: flex; flex-direction: column; gap: 6px; }
+  .pimg.shot { border: 2px solid var(--blue); }
+  .piece { background: var(--blue); color: #fff; border-radius: 6px; padding: 1px 7px; font-size: .8em; font-weight: 800; }
+  .detc { margin: 4px 0; font-size: .9em; }
+  .others summary { cursor: pointer; color: var(--blue); font-weight: 700; padding: 6px 0; }
+  @media (max-width: 480px) { .cand { grid-template-columns: 1fr; } .pics { flex-direction: row; } }
   .pimg { width: 80px; height: 80px; object-fit: contain; background: #fff; border-radius: 10px; border: 1px solid var(--line); }
   .score { background: var(--yellow); color: #1d1d1f; border-radius: 6px; padding: 1px 7px; font-size: .8em; font-weight: 800; }
   .line { display: flex; align-items: center; gap: 10px; padding: 8px; border-radius: 10px; flex-wrap: wrap; }
@@ -142,7 +149,7 @@
   <label class="drop" id="drop">
     <span class="big">📷</span>
     <strong>Prendre ou déposer une photo</strong>
-    <span class="muted">pièce seule, fond uni</span>
+    <span class="muted">une ou plusieurs pièces bien espacées, sur fond uni</span>
     <input id="photo" type="file" accept="image/*" capture="environment">
   </label>
   <div class="or muted">— ou chercher —</div>
@@ -252,6 +259,7 @@ async function addSet(n) {
           pn: p.part.part_num, bl: p.part.external_ids?.BrickLink || [],
           name: p.part.name, img: p.part.part_img_url,
           color: p.color.name, rgb: p.color.rgb, qty: p.quantity, got: 0,
+          blc: (p.color.external_ids?.BrickLink?.ext_ids || []).map(String), // n° couleur BrickLink, pour la couleur détectée
         });
       }
       url = d.next ? d.next.split('/lego/')[1].replace(/&?key=[^&]*/, '') : null;
@@ -292,17 +300,111 @@ $('import').onchange = async () => {
   } catch (e) { alert(e.message); }
 };
 
-// ---- Photo → Brickognize ----
-async function identify(f) {
-  $('result').innerHTML = '<p class="muted">🔍 Analyse de la photo…</p>';
+// ---- Photo → Brickognize (forme + couleur) ----
+async function predict(blob) {
   const fd = new FormData();
-  fd.append('query_image', f);
+  fd.append('query_image', blob, 'piece.jpg');
+  const r = await fetch('https://api.brickognize.com/predict/parts/?predict_color=true&top_k_colors=3', { method: 'POST', body: fd });
+  if (!r.ok) throw new Error(`Brickognize ${r.status}`);
+  const d = await r.json();
+  const colors = (d.colors || []).map(c => ({ id: String(c.id), name: c.name, score: c.score }));
+  return (d.items || []).map(i => ({ id: i.id, name: i.name, img: i.img_url, score: i.score, colors }));
+}
+
+let lastFile = null;
+async function identify(f, whole = false) {
+  lastFile = f;
+  $('result').innerHTML = '<p class="muted">🔍 Analyse de la photo…</p>';
   try {
-    const r = await fetch('https://api.brickognize.com/predict/parts/', { method: 'POST', body: fd });
-    if (!r.ok) throw new Error(`Brickognize ${r.status}`);
-    const d = await r.json();
-    showCandidates((d.items || []).slice(0, 5).map(i => ({ id: i.id, name: i.name, img: i.img_url, score: i.score })));
+    const pieces = whole ? [] : await segment(f).catch(() => []);
+    if (pieces.length < 2) return showCandidates((await predict(f)).slice(0, 5));
+    // Plusieurs pièces : on reconnaît chaque découpe, 3 à la fois
+    let done = 0;
+    const status = () => $('result').innerHTML = `<p class="muted">🔍 ${pieces.length} pièces détectées, reconnaissance ${done}/${pieces.length}…</p>`;
+    status();
+    const cands = new Array(pieces.length);
+    let next = 0;
+    await Promise.all([0, 1, 2].map(async () => {
+      while (next < pieces.length) {
+        const k = next++;
+        const base = { piece: k + 1, of: pieces.length, crop: pieces[k].thumb };
+        try { const top = (await predict(pieces[k].blob))[0]; cands[k] = top ? { ...top, ...base } : { ...base, id: null }; }
+        catch { cands[k] = { ...base, id: null }; }
+        done++; status();
+      }
+    }));
+    showCandidates(cands);
   } catch (e) { $('result').innerHTML = `<p>${esc(e.message)}</p>`; }
+}
+
+// Découpe une photo de plusieurs pièces posées sur un fond uni.
+// ponytail: seuillage sur la couleur du fond, demande un fond uni et des pièces qui ne se touchent pas ;
+// passer à un modèle de détection si ça ne suffit pas.
+async function segment(file) {
+  const bmp = await createImageBitmap(file);
+  const sc = 320 / Math.max(bmp.width, bmp.height), w = Math.round(bmp.width * sc), h = Math.round(bmp.height * sc);
+  const cv = new OffscreenCanvas(w, h), cx = cv.getContext('2d');
+  cx.drawImage(bmp, 0, 0, w, h);
+  const px = cx.getImageData(0, 0, w, h).data;
+  // Couleur du fond = médiane des pixels du bord
+  const border = [];
+  for (let x = 0; x < w; x++) border.push(x, x + (h - 1) * w);
+  for (let y = 0; y < h; y++) border.push(y * w, y * w + w - 1);
+  const med = ch => { const v = border.map(i => px[i * 4 + ch]).sort((a, b) => a - b); return v[v.length >> 1]; };
+  const bg = [med(0), med(1), med(2)];
+  const dist = i => Math.hypot(px[i * 4] - bg[0], px[i * 4 + 1] - bg[1], px[i * 4 + 2] - bg[2]);
+  const bd = border.map(dist).sort((a, b) => a - b);
+  const T = Math.max(40, bd[Math.floor(bd.length * .9)] * 1.5);
+  // Masque des pixels « pièce », élargi d'un pixel pour recoller les reflets
+  const raw = new Uint8Array(w * h);
+  for (let i = 0; i < w * h; i++) raw[i] = dist(i) > T;
+  const mask = new Uint8Array(w * h);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const i = y * w + x;
+    mask[i] = raw[i] || (x > 0 && raw[i - 1]) || (x < w - 1 && raw[i + 1]) || (y > 0 && raw[i - w]) || (y < h - 1 && raw[i + w]);
+  }
+  // Zones connexes → boîtes englobantes
+  const seen = new Uint8Array(w * h), boxes = [];
+  for (let s = 0; s < w * h; s++) {
+    if (!mask[s] || seen[s]) continue;
+    let x0 = w, y0 = h, x1 = 0, y1 = 0, n = 0;
+    const stack = [s]; seen[s] = 1;
+    while (stack.length) {
+      const i = stack.pop(), x = i % w, y = (i / w) | 0; n++;
+      if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+      for (const j of [x > 0 ? i - 1 : -1, x < w - 1 ? i + 1 : -1, i - w, i + w])
+        if (j >= 0 && j < w * h && mask[j] && !seen[j]) { seen[j] = 1; stack.push(j); }
+    }
+    if (n >= w * h * .002) boxes.push([x0, y0, x1, y1]);
+  }
+  // Fusionner les boîtes qui se chevauchent (pièce avec un trou, reflet séparé)
+  const pad = 3;
+  for (let merged = true; merged;) {
+    merged = false;
+    for (let a = 0; a < boxes.length && !merged; a++) for (let b = a + 1; b < boxes.length; b++) {
+      const A = boxes[a], B = boxes[b];
+      if (A[0] - pad <= B[2] && B[0] - pad <= A[2] && A[1] - pad <= B[3] && B[1] - pad <= A[3]) {
+        boxes[a] = [Math.min(A[0], B[0]), Math.min(A[1], B[1]), Math.max(A[2], B[2]), Math.max(A[3], B[3])];
+        boxes.splice(b, 1); merged = true; break;
+      }
+    }
+  }
+  if (boxes.length < 2 || boxes.length > 24) return [];
+  // Découpes en pleine résolution, dans l'ordre de lecture
+  const cy = B => (B[1] + B[3]) / 2;
+  boxes.sort((A, B) => Math.abs(cy(A) - cy(B)) > h * .15 ? cy(A) - cy(B) : A[0] - B[0]);
+  return Promise.all(boxes.map(async ([x0, y0, x1, y1]) => {
+    const m = Math.max(x1 - x0, y1 - y0) * .15;
+    const sx = Math.max(0, (x0 - m) / sc), sy = Math.max(0, (y0 - m) / sc);
+    const sw = Math.min(bmp.width, (x1 + m) / sc) - sx, sh = Math.min(bmp.height, (y1 + m) / sc) - sy;
+    const k = Math.min(1, 800 / Math.max(sw, sh));
+    const c = new OffscreenCanvas(Math.round(sw * k), Math.round(sh * k));
+    c.getContext('2d').drawImage(bmp, sx, sy, sw, sh, 0, 0, c.width, c.height);
+    const t = new OffscreenCanvas(96, Math.max(1, Math.round(96 * sh / sw)));
+    t.getContext('2d').drawImage(c, 0, 0, t.width, t.height);
+    const toURL = b => new Promise(r => { const fr = new FileReader(); fr.onload = () => r(fr.result); fr.readAsDataURL(b); });
+    return { blob: await c.convertToBlob({ type: 'image/jpeg', quality: .9 }), thumb: await toURL(await t.convertToBlob({ type: 'image/jpeg', quality: .8 })) };
+  }));
 }
 $('photo').onchange = () => { const f = $('photo').files[0]; $('photo').value = ''; if (f) identify(f); };
 $('drop').ondragover = e => { e.preventDefault(); $('drop').style.borderColor = 'var(--blue)'; };
@@ -362,10 +464,20 @@ let lastCands = [];
 function showCandidates(cands) {
   lastCands = S.last = cands; save(); // retrouvé à la réouverture
   if (!cands.length) return $('result').innerHTML = '<p class="muted">Aucune pièce reconnue.</p>';
-  $('result').innerHTML = cands.map(c => {
+  const multi = cands.some(c => c.piece);
+  $('result').innerHTML = (multi ? `<p class="muted">📸 ${cands.length} pièces détectées sur la photo.
+      ${lastFile ? '<button class="ghost small" id="whole">C’est une seule pièce : analyser la photo entière</button>' : ''}</p>` : '')
+    + cands.map(c => {
+    const head = c.piece ? `<span class="piece">Pièce ${c.piece}/${c.of}</span> ` : '';
+    const shot = c.crop ? `<img class="pimg shot" src="${esc(c.crop)}" alt="Ta photo">` : '';
+    if (!c.id) return `<div class="cand"><div class="pics">${shot}</div><div>${head}<span class="muted">non reconnue : reprends-la seule en photo.</span></div></div>`;
     const m = matches(c.id);
+    // Couleur détectée : on garde les couleurs assez probables (au moins la première)
+    const det = (c.colors || []).filter((k, n) => n === 0 || k.score >= .15);
+    const isDet = p => det.some(k => p.blc?.includes(k.id) || normColor(p.color) === normColor(k.name));
+    const main = det.length ? m.filter(x => isDet(x.p)) : m, other = det.length ? m.filter(x => !isDet(x.p)) : [];
     const tipped = new Set(); // une recommandation par couleur
-    const lines = m.length ? m.map(({ num, s, p, i }) => {
+    const line = ({ num, s, p, i }) => {
       const left = p.qty - p.got;
       const tip = left && !tipped.has(p.color) && m.some(o => o.p.color === p.color && o.num !== num && o.p.got < o.p.qty);
       if (left) tipped.add(p.color);
@@ -379,12 +491,20 @@ function showCandidates(cands) {
         <button class="small add" data-k="${esc(num)}" data-i="${i}" data-d="1" ${left ? '' : 'disabled'}>＋1 dans ce bac</button>
         <button class="small ghost" data-k="${esc(num)}" data-i="${i}" data-d="-1" ${p.got ? '' : 'disabled'}>−1</button>
       </div>`;
-    }).join('') : '<div class="intrus">🚫 Pas dans tes sets : bac « intrus ».</div>';
-    return `<div class="cand"><img class="pimg" src="${esc(c.img)}" alt="">
-      <div><div><b>${esc(c.id)}</b> ${esc(c.name)} ${c.score ? `<span class="score">${Math.round(c.score * 100)} %</span>` : ''}</div>
-      ${lines}</div></div>`;
+    };
+    const colorInfo = det.length ? `<div class="detc">🎨 Couleur détectée : <b>${det.map(k => `${esc(k.name)} ${Math.round(k.score * 100)} %`).join(' · ')}</b></div>` : '';
+    let lines;
+    if (!m.length) lines = '<div class="intrus">🚫 Pas dans tes sets : bac « intrus ».</div>';
+    else if (!main.length) lines = `<div class="intrus">Aucun de tes sets n’a cette pièce dans cette couleur. Autres couleurs :</div>${other.map(line).join('')}`;
+    else lines = main.map(line).join('') + (other.length
+      ? `<details class="others"><summary>Autres couleurs (${other.length})</summary>${other.map(line).join('')}</details>` : '');
+    return `<div class="cand"><div class="pics">${shot}<img class="pimg" src="${esc(c.img)}" alt=""></div>
+      <div><div>${head}<b>${esc(c.id)}</b> ${esc(c.name)} ${c.score ? `<span class="score">${Math.round(c.score * 100)} %</span>` : ''}</div>
+      ${colorInfo}${lines}</div></div>`;
   }).join('');
+  $('whole')?.addEventListener('click', () => identify(lastFile, true));
 }
+const normColor = s => String(s).toLowerCase().replace(/[^a-z0-9]/g, '');
 
 $('result').onclick = e => {
   const b = e.target.closest('button[data-k]');

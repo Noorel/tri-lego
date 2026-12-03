@@ -615,7 +615,7 @@ function showCandidates(cands) {
     }
     const group = (g, gi) => {
       const todo = g.items.filter(x => x.p.got < x.p.qty).length;
-      return `<details class="grp ${gi || !ranked ? '' : 'best'}" ${gi ? '' : 'open'}><summary class="lc">
+      return `<details class="grp ${gi || !ranked ? '' : 'best'}" ${!gi || ranked && fit(g.p) >= fit(groups[0].p) - .1 ? 'open' : ''}><summary class="lc">
         <span class="swl" style="background:#${esc(g.p.rgb)}"></span>
         <span>${gi || !ranked ? '' : '🎯 '}${esc(g.color)}<br><span class="muted">${ranked ? `proche à ${Math.round(fit(g.p) * 100)} % · ` : ''}${todo ? `${todo} set${todo > 1 ? 's' : ''} à compléter` : 'complet'}</span></span>
       </summary>${g.items.map(line).join('')}</details>`;
@@ -631,12 +631,15 @@ const normColor = s => String(s).toLowerCase().replace(/[^a-z0-9]/g, '');
 // Écart de teinte entre la couleur mesurée sur la photo et une couleur officielle « RRGGBB » :
 // la photo est souvent sous- ou sur-exposée, on ramène donc d'abord la mesure à la luminosité
 // de la couleur officielle, puis on calcule l'écart perçu (CIE76, espace Lab).
-// Correction bornée (≈ ±1 cran d'exposition) : sans borne, tout devient noir face au noir et blanc face au blanc.
+// Correction bornée (≈ ±1 cran d'exposition) et pénalisée : gris, blanc et noir ne diffèrent que par la luminosité,
+// une correction libre ferait passer un gris pour du blanc. Réglé par simulation (gris/blanc/couleurs × expositions).
 function hueGap(seenHex, refHex) {
   const L = lab(seenHex)[0], Lr = lab(refHex)[0], k = Math.min(1.7, Math.max(.6, ((Lr + 16) / (L + 16)) ** 1.6));
-  const adj = [0, 2, 4].map(i => Math.max(0, Math.min(255, Math.round(parseInt(seenHex.slice(i, i + 2), 16) * k))))
+  return deltaE(scaleHex(seenHex, k), refHex) + 5 * Math.abs(Math.log(k));
+}
+function scaleHex(seenHex, k) {
+  return [0, 2, 4].map(i => Math.max(0, Math.min(255, Math.round(parseInt(seenHex.slice(i, i + 2), 16) * k))))
     .map(v => v.toString(16).padStart(2, '0')).join('');
-  return deltaE(adj, refHex);
 }
 function lab(h) {
     const [r, g, b] = [0, 2, 4].map(k => { const v = parseInt(String(h).slice(k, k + 2), 16) / 255; return v > .04045 ? ((v + .055) / 1.055) ** 2.4 : v / 12.92; });

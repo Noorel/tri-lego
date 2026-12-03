@@ -112,7 +112,9 @@
   .miss .plus { background: var(--green); color: #fff; border-radius: 6px; padding: 2px 8px; font-weight: 800; font-size: .85em; flex-shrink: 0; }
   .actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 12px; }
   .line.tip { outline: 2px solid var(--yellow); }
-  .line.best .lc { color: var(--green); }
+  .grp { border: 1px solid var(--line); border-radius: 10px; margin: 6px 0; padding: 4px 8px; }
+  .grp > summary { cursor: pointer; padding: 4px 0; }
+  .grp.best > summary { color: var(--green); }
   .badge { display: inline-block; margin-top: 3px; background: var(--yellow); color: #1d1d1f; border-radius: 6px; padding: 1px 7px; font-size: .8em; font-weight: 800; }
   #confetti { position: fixed; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 30; }
   .bravo { position: fixed; inset: 0; z-index: 20; background: rgba(0,0,0,.55); display: grid; place-items: center; padding: 16px; }
@@ -575,22 +577,19 @@ function showCandidates(cands) {
     // Couleur détectée : on garde les couleurs assez probables (au moins la première)
     // Classement des couleurs : seulement les couleurs LEGO officielles dans lesquelles cette pièce existe
     // dans tes sets, de la plus proche à la moins proche. Proximité = écart de teinte entre la couleur mesurée
-    // sur ta photo et la couleur officielle (90 %), plus l'indice Brickognize (10 %, il se trompe sous lumière chaude).
+    // sur ta photo et la couleur officielle (60 %), plus l'indice Brickognize (40 %).
     const bk = p => Math.max(0, ...(c.colors || []).filter(k => p.blc?.includes(k.id) || normColor(p.color) === normColor(k.name)).map(k => k.score));
     const near = p => c.seen ? Math.max(0, 1 - hueGap(c.seen, p.rgb) / 40) : 0;
     const ranked = !!(c.seen || c.colors?.length);
-    const fit = p => c.seen ? .9 * near(p) + .1 * bk(p) : bk(p);
+    const fit = p => c.seen ? .6 * near(p) + .4 * bk(p) : bk(p);
     if (ranked) m.sort((a, b) => fit(b.p) - fit(a.p));
-    const best = ranked && m.length ? m[0].p.color : null;
     const tipped = new Set(); // une recommandation par couleur
     const line = ({ num, s, p, i }) => {
       const left = p.qty - p.got;
       const tip = left && !tipped.has(p.color) && m.some(o => o.p.color === p.color && o.num !== num && o.p.got < o.p.qty);
       if (left) tipped.add(p.color);
       const miss = missingIn(s);
-      return `<div class="line ${left ? '' : 'done'} ${tip ? 'tip' : ''} ${p.color === best ? 'best' : ''}">
-        <span class="lc"><span class="swl" style="background:#${esc(p.rgb)}"></span>
-          <span>${esc(p.color)}${ranked ? `<br><span class="muted">${p.color === best ? '🎯 ' : ''}proche à ${Math.round(fit(p) * 100)} %</span>` : ''}</span></span>
+      return `<div class="line ${left ? '' : 'done'} ${tip ? 'tip' : ''}">
         ${s.img ? `<img class="thumb" src="${esc(s.img)}" alt="">` : ''}
         <span class="who"><b>${esc(num)}</b> <span class="muted">${esc(s.name)}</span>
           ${tip ? `<br><span class="badge">⭐ Conseillé : plus ${miss > 1 ? `que ${miss} pièces` : 'qu’une pièce'} pour finir</span>` : ''}</span>
@@ -606,7 +605,22 @@ function showCandidates(cands) {
     //  compare plutôt les carrés officiels ci-dessous avec la pièce que tu as en main)
     const colorInfo = !c.seen && c.colors?.length ? `<div class="detc"><span class="muted">🎨 Couleur détectée</span>
       ${c.colors.slice(0, 3).map(k => chip(rgbOf(k), k.name, `${Math.round(k.score * 100)} %`)).join('')}</div>` : '';
-    const lines = m.length ? m.map(line).join('') : '<div class="intrus">🚫 Pas dans tes sets : bac « intrus ».</div>';
+    // Une ligne par couleur (la plus proche en premier, seule dépliée), les sets de cette couleur dedans :
+    // avec beaucoup de sets, on ne voit d'abord que la couleur qui compte.
+    const groups = [];
+    for (const x of m) {
+      let g = groups.find(g => g.color === x.p.color);
+      if (!g) groups.push(g = { color: x.p.color, p: x.p, items: [] });
+      g.items.push(x);
+    }
+    const group = (g, gi) => {
+      const todo = g.items.filter(x => x.p.got < x.p.qty).length;
+      return `<details class="grp ${gi || !ranked ? '' : 'best'}" ${gi ? '' : 'open'}><summary class="lc">
+        <span class="swl" style="background:#${esc(g.p.rgb)}"></span>
+        <span>${gi || !ranked ? '' : '🎯 '}${esc(g.color)}<br><span class="muted">${ranked ? `proche à ${Math.round(fit(g.p) * 100)} % · ` : ''}${todo ? `${todo} set${todo > 1 ? 's' : ''} à compléter` : 'complet'}</span></span>
+      </summary>${g.items.map(line).join('')}</details>`;
+    };
+    const lines = m.length ? groups.map(group).join('') : '<div class="intrus">🚫 Pas dans tes sets : bac « intrus ».</div>';
     return `<div class="cand"><div class="pics">${shot}<img class="pimg" src="${esc(c.img)}" alt=""></div>
       <div><div>${head}<b>${esc(c.id)}</b> ${esc(c.name)} ${c.score ? `<span class="score">${Math.round(c.score * 100)} %</span>` : ''}</div>
       ${colorInfo}${lines}</div></div>`;
@@ -617,8 +631,9 @@ const normColor = s => String(s).toLowerCase().replace(/[^a-z0-9]/g, '');
 // Écart de teinte entre la couleur mesurée sur la photo et une couleur officielle « RRGGBB » :
 // la photo est souvent sous- ou sur-exposée, on ramène donc d'abord la mesure à la luminosité
 // de la couleur officielle, puis on calcule l'écart perçu (CIE76, espace Lab).
+// Correction bornée (≈ ±1 cran d'exposition) : sans borne, tout devient noir face au noir et blanc face au blanc.
 function hueGap(seenHex, refHex) {
-  const L = lab(seenHex)[0], Lr = lab(refHex)[0], k = ((Lr + 16) / (L + 16)) ** 1.6;
+  const L = lab(seenHex)[0], Lr = lab(refHex)[0], k = Math.min(1.7, Math.max(.6, ((Lr + 16) / (L + 16)) ** 1.6));
   const adj = [0, 2, 4].map(i => Math.max(0, Math.min(255, Math.round(parseInt(seenHex.slice(i, i + 2), 16) * k))))
     .map(v => v.toString(16).padStart(2, '0')).join('');
   return deltaE(adj, refHex);

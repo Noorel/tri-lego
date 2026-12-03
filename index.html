@@ -616,8 +616,7 @@ function showCandidates(cands) {
     : seg.count === 1 ? '1 pièce repérée' : `${seg.count} pièces repérées`;
   const preview = seg?.overlay ? `<details class="seg" ${multi ? 'open' : ''}><summary>📸 ${segInfo}</summary>
       <img src="${seg.overlay}" alt="Zones repérées sur ta photo"></details>` : seg ? `<p class="muted">📸 ${segInfo}</p>` : '';
-  $('result').innerHTML = preview + (multi && lastFile ? '<p><button class="ghost small" id="whole">C’est une seule pièce : analyser la photo entière</button></p>' : '')
-    + cands.map(c => {
+  const card = c => {
     const head = c.piece ? `<span class="piece">Pièce ${c.piece}/${c.of}</span> ` : '';
     const shot = c.crop ? `<img class="pimg shot" src="${esc(c.crop)}" alt="Ta photo">` : '';
     if (!c.id) return `<div class="cand"><div class="pics">${shot}</div><div>${head}<span class="muted">non reconnue : reprends-la seule en photo.</span></div></div>`;
@@ -674,7 +673,14 @@ function showCandidates(cands) {
     return `<div class="cand"><div class="pics">${shot}<img class="pimg" src="${esc(c.img)}" alt=""></div>
       <div><div>${head}<b>${esc(c.id)}</b> ${esc(c.name)} ${c.score ? `<span class="score">${Math.round(c.score * 100)} %</span>` : ''}</div>
       ${colorInfo}${lines}</div></div>`;
-  }).join('');
+  };
+  // Photo à plusieurs pièces : les zones non reconnues (reflet, bout de table, pièce floue) sont repliées
+  // en bas, pour ne pas noyer les vraies pièces. Sur du bois seul, Brickognize ne renvoie rien ;
+  // les vraies pièces d'une photo nette sortent à 70 % et plus.
+  const weak = c => multi && (!c.id || c.score < .5), bad = cands.filter(weak);
+  $('result').innerHTML = preview + (multi && lastFile ? '<p><button class="ghost small" id="whole">C’est une seule pièce : analyser la photo entière</button></p>' : '')
+    + cands.filter(c => !weak(c)).map(card).join('')
+    + (bad.length ? `<details class="more" ${bad.length === cands.length ? 'open' : ''}><summary class="ghost small">${bad.length > 1 ? `${bad.length} zones non reconnues` : '1 zone non reconnue'} (reflet, bout de table, pièce floue ?)</summary>${bad.map(card).join('')}</details>` : '');
   $('whole')?.addEventListener('click', () => identify(lastFile, true));
 }
 const normColor = s => String(s).toLowerCase().replace(/[^a-z0-9]/g, '');

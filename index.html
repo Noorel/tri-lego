@@ -69,11 +69,14 @@
   .piece { background: var(--blue); color: #fff; border-radius: 6px; padding: 1px 7px; font-size: .8em; font-weight: 800; }
   .detc { margin: 6px 0; font-size: .9em; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
   .chip { display: inline-flex; align-items: center; gap: 8px; background: var(--bg); border-radius: 10px; padding: 6px 10px 6px 6px; line-height: 1.2; }
-  .swl { display: inline-block; width: 40px; height: 40px; border-radius: 8px; flex-shrink: 0;
-    border: 2px solid rgba(127,127,127,.5); box-shadow: inset 0 -6px 0 rgba(0,0,0,.15), inset 0 6px 0 rgba(255,255,255,.12); }
+  /* aplat de la couleur officielle, sans effet ; fin liseré neutre pour voir le blanc et le noir sur le fond */
+  .swl { display: inline-block; width: 40px; height: 40px; border-radius: 4px; flex-shrink: 0; border: 1px solid #8a8a8a; }
   .swl[data-unknown] { background: repeating-linear-gradient(45deg, var(--line) 0 6px, transparent 6px 12px); }
   .lc { display: inline-flex; align-items: center; gap: 8px; min-width: 150px; font-weight: 700; }
   .lc .swl { width: 32px; height: 32px; }
+  .seg { margin: 8px 0; }
+  .seg summary { cursor: pointer; color: var(--muted); }
+  .seg img { display: block; max-width: 100%; border-radius: 10px; margin-top: 6px; }
   .others summary { cursor: pointer; color: var(--blue); font-weight: 700; padding: 6px 0; }
   @media (max-width: 480px) { .cand { grid-template-columns: 1fr; } .pics { flex-direction: row; } }
   .pimg { width: 80px; height: 80px; object-fit: contain; background: #fff; border-radius: 10px; border: 1px solid var(--line); }
@@ -317,12 +320,14 @@ async function predict(blob) {
   return (d.items || []).map(i => ({ id: i.id, name: i.name, img: i.img_url, score: i.score, colors }));
 }
 
-let lastFile = null;
+let lastFile = null, lastSeg = null; // lastSeg : aperçu de ce qui a été repéré sur la dernière photo
 async function identify(f, whole = false) {
   lastFile = f;
   $('result').innerHTML = '<p class="muted">🔍 Analyse de la photo…</p>';
   try {
-    const pieces = whole ? [] : await segment(f).catch(() => []);
+    const seg = whole ? null : await segment(f).catch(e => ({ count: 0, pieces: [], error: e.message }));
+    lastSeg = seg && { ...seg, whole };
+    const pieces = seg?.pieces || [];
     if (pieces.length < 2) return showCandidates((await predict(f)).slice(0, 5));
     // Plusieurs pièces : on reconnaît chaque découpe, 3 à la fois
     let done = 0;
@@ -344,33 +349,60 @@ async function identify(f, whole = false) {
 }
 
 // Découpe une photo de plusieurs pièces posées sur un fond uni.
-// ponytail: seuillage sur la couleur du fond, demande un fond uni et des pièces qui ne se touchent pas ;
-// passer à un modèle de détection si ça ne suffit pas.
+// ponytail: seuillage par rapport au fond (avec dégradé d'éclairage), demande un fond uni et des pièces
+// qui ne se touchent pas ; passer à un modèle de détection si ça ne suffit pas.
+const mkCanvas = (w, h) => Object.assign(document.createElement('canvas'), { width: w, height: h });
+async function loadImage(file) {
+  try { return await createImageBitmap(file); } catch {}
+  const img = new Image(); img.src = URL.createObjectURL(file); await img.decode(); return img; // navigateurs anciens
+}
 async function segment(file) {
-  const bmp = await createImageBitmap(file);
-  const sc = 320 / Math.max(bmp.width, bmp.height), w = Math.round(bmp.width * sc), h = Math.round(bmp.height * sc);
-  const cv = new OffscreenCanvas(w, h), cx = cv.getContext('2d');
+  const bmp = await loadImage(file);
+  const W = bmp.width || bmp.naturalWidth, H = bmp.height || bmp.naturalHeight;
+  const sc = 320 / Math.max(W, H), w = Math.round(W * sc), h = Math.round(H * sc);
+  const cx = mkCanvas(w, h).getContext('2d', { willReadFrequently: true });
   cx.drawImage(bmp, 0, 0, w, h);
   const px = cx.getImageData(0, 0, w, h).data;
-  // Couleur du fond = médiane des pixels du bord
-  const border = [];
-  for (let x = 0; x < w; x++) border.push(x, x + (h - 1) * w);
-  for (let y = 0; y < h; y++) border.push(y * w, y * w + w - 1);
-  const med = ch => { const v = border.map(i => px[i * 4 + ch]).sort((a, b) => a - b); return v[v.length >> 1]; };
-  const bg = [med(0), med(1), med(2)];
-  const dist = i => Math.hypot(px[i * 4] - bg[0], px[i * 4 + 1] - bg[1], px[i * 4 + 2] - bg[2]);
-  const bd = border.map(dist).sort((a, b) => a - b);
-  const T = Math.max(40, bd[Math.floor(bd.length * .9)] * 1.5);
-  // Masque des pixels « pièce », élargi d'un pixel pour recoller les reflets
-  const raw = new Uint8Array(w * h);
-  for (let i = 0; i < w * h; i++) raw[i] = dist(i) > T;
-  const mask = new Uint8Array(w * h);
-  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-    const i = y * w + x;
-    mask[i] = raw[i] || (x > 0 && raw[i - 1]) || (x < w - 1 && raw[i + 1]) || (y > 0 && raw[i - w]) || (y < h - 1 && raw[i + w]);
+  // Fond = surface de couleur courbe (dégradé d'éclairage, coins plus sombres)
+  const basis = i => { const x = i % w / w - .5, y = (i / w | 0) / h - .5; return [1, x, y, x * x, y * y, x * y]; };
+  const fit = idx => [0, 1, 2].map(ch => {
+    // moindres carrés : v = Σ c_k · base_k, équations normales résolues par pivot de Gauss
+    const A = Array.from({ length: 6 }, () => new Array(7).fill(0));
+    for (const i of idx) { const f = basis(i), v = px[i * 4 + ch];
+      for (let r = 0; r < 6; r++) { for (let c = 0; c < 6; c++) A[r][c] += f[r] * f[c]; A[r][6] += f[r] * v; } }
+    for (let c = 0; c < 6; c++) {
+      let piv = c; for (let r = c + 1; r < 6; r++) if (Math.abs(A[r][c]) > Math.abs(A[piv][c])) piv = r;
+      [A[c], A[piv]] = [A[piv], A[c]];
+      if (Math.abs(A[c][c]) < 1e-9) continue;
+      for (let r = 0; r < 6; r++) if (r !== c) { const k = A[r][c] / A[c][c]; for (let k2 = c; k2 < 7; k2++) A[r][k2] -= k * A[c][k2]; }
+    }
+    return A.map((row, c) => Math.abs(row[c]) < 1e-9 ? 0 : row[6] / row[c]);
+  });
+  const resid = (pl, i) => { const f = basis(i);
+    return Math.hypot(...[0, 1, 2].map(ch => px[i * 4 + ch] - pl[ch].reduce((t, c, k) => t + c * f[k], 0))); };
+  // Ajustement robuste sur toute la photo : on écarte peu à peu les pixels « pièce » et on réajuste
+  let sample = [];
+  for (let y = 0; y < h; y += 2) for (let x = 0; x < w; x += 2) sample.push(y * w + x);
+  let plane = fit(sample), T = 30;
+  for (let it = 0; it < 4; it++) {
+    const rs = sample.map(i => resid(plane, i)), med = [...rs].sort((a, b) => a - b)[rs.length >> 1];
+    T = Math.max(28, med * 4 + 6);
+    const keep = sample.filter((_, k) => rs[k] < T);
+    if (keep.length < 50) break;
+    plane = fit(keep);
+  }
+  // Masque « pièce », élargi de 2 px pour recoller reflets et tenons
+  let mask = new Uint8Array(w * h);
+  for (let i = 0; i < w * h; i++) mask[i] = resid(plane, i) > T;
+  for (let pass = 0; pass < 2; pass++) {
+    const m2 = new Uint8Array(w * h);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const i = y * w + x;
+      m2[i] = mask[i] || (x > 0 && mask[i - 1]) || (x < w - 1 && mask[i + 1]) || (y > 0 && mask[i - w]) || (y < h - 1 && mask[i + w]); }
+    mask = m2;
   }
   // Zones connexes → boîtes englobantes
-  const seen = new Uint8Array(w * h), boxes = [];
+  const seen = new Uint8Array(w * h);
+  let boxes = [];
   for (let s = 0; s < w * h; s++) {
     if (!mask[s] || seen[s]) continue;
     let x0 = w, y0 = h, x1 = 0, y1 = 0, n = 0;
@@ -381,36 +413,48 @@ async function segment(file) {
       for (const j of [x > 0 ? i - 1 : -1, x < w - 1 ? i + 1 : -1, i - w, i + w])
         if (j >= 0 && j < w * h && mask[j] && !seen[j]) { seen[j] = 1; stack.push(j); }
     }
-    if (n >= w * h * .002) boxes.push([x0, y0, x1, y1]);
+    const huge = (x1 - x0) > w * .9 || (y1 - y0) > h * .9; // fond, bord de table ou veine de bois : pas une pièce
+    if (n >= Math.max(30, w * h * .0015) && !huge) boxes.push([x0, y0, x1, y1]);
   }
   // Fusionner les boîtes qui se chevauchent (pièce avec un trou, reflet séparé)
-  const pad = 3;
   for (let merged = true; merged;) {
     merged = false;
     for (let a = 0; a < boxes.length && !merged; a++) for (let b = a + 1; b < boxes.length; b++) {
       const A = boxes[a], B = boxes[b];
-      if (A[0] - pad <= B[2] && B[0] - pad <= A[2] && A[1] - pad <= B[3] && B[1] - pad <= A[3]) {
+      if (A[0] - 2 <= B[2] && B[0] - 2 <= A[2] && A[1] - 2 <= B[3] && B[1] - 2 <= A[3]) {
         boxes[a] = [Math.min(A[0], B[0]), Math.min(A[1], B[1]), Math.max(A[2], B[2]), Math.max(A[3], B[3])];
         boxes.splice(b, 1); merged = true; break;
       }
     }
   }
-  if (boxes.length < 2 || boxes.length > 24) return [];
-  // Découpes en pleine résolution, dans l'ordre de lecture
   const cy = B => (B[1] + B[3]) / 2;
   boxes.sort((A, B) => Math.abs(cy(A) - cy(B)) > h * .15 ? cy(A) - cy(B) : A[0] - B[0]);
-  return Promise.all(boxes.map(async ([x0, y0, x1, y1]) => {
+  // Aperçu : la photo avec les zones repérées numérotées
+  const ow = Math.min(480, W), os = ow / W, ov = mkCanvas(ow, Math.round(H * os)), ox = ov.getContext('2d');
+  ox.drawImage(bmp, 0, 0, ov.width, ov.height);
+  ox.lineWidth = 3; ox.font = 'bold 16px system-ui';
+  boxes.forEach(([x0, y0, x1, y1], k) => {
+    const f = os / sc;
+    ox.strokeStyle = '#ffcf00'; ox.strokeRect(x0 * f, y0 * f, (x1 - x0) * f, (y1 - y0) * f);
+    ox.fillStyle = '#ffcf00'; ox.fillRect(x0 * f, y0 * f - 20, 24, 20);
+    ox.fillStyle = '#1d1d1f'; ox.fillText(k + 1, x0 * f + 6, y0 * f - 4);
+  });
+  const overlay = ov.toDataURL('image/jpeg', .75);
+  if (boxes.length < 2 || boxes.length > 40) return { count: boxes.length, overlay, pieces: [] };
+  // Découpes en pleine résolution
+  const toBlob = (c, q) => new Promise(r => c.toBlob(r, 'image/jpeg', q));
+  const pieces = await Promise.all(boxes.map(async ([x0, y0, x1, y1]) => {
     const m = Math.max(x1 - x0, y1 - y0) * .15;
     const sx = Math.max(0, (x0 - m) / sc), sy = Math.max(0, (y0 - m) / sc);
-    const sw = Math.min(bmp.width, (x1 + m) / sc) - sx, sh = Math.min(bmp.height, (y1 + m) / sc) - sy;
+    const sw = Math.min(W, (x1 + m) / sc) - sx, sh = Math.min(H, (y1 + m) / sc) - sy;
     const k = Math.min(1, 800 / Math.max(sw, sh));
-    const c = new OffscreenCanvas(Math.round(sw * k), Math.round(sh * k));
+    const c = mkCanvas(Math.round(sw * k), Math.round(sh * k));
     c.getContext('2d').drawImage(bmp, sx, sy, sw, sh, 0, 0, c.width, c.height);
-    const t = new OffscreenCanvas(96, Math.max(1, Math.round(96 * sh / sw)));
+    const t = mkCanvas(96, Math.max(1, Math.round(96 * sh / sw)));
     t.getContext('2d').drawImage(c, 0, 0, t.width, t.height);
-    const toURL = b => new Promise(r => { const fr = new FileReader(); fr.onload = () => r(fr.result); fr.readAsDataURL(b); });
-    return { blob: await c.convertToBlob({ type: 'image/jpeg', quality: .9 }), thumb: await toURL(await t.convertToBlob({ type: 'image/jpeg', quality: .8 })) };
+    return { blob: await toBlob(c, .9), thumb: t.toDataURL('image/jpeg', .8) };
   }));
+  return { count: boxes.length, overlay, pieces };
 }
 $('photo').onchange = () => { const f = $('photo').files[0]; $('photo').value = ''; if (f) identify(f); };
 $('drop').ondragover = e => { e.preventDefault(); $('drop').style.borderColor = 'var(--blue)'; };
@@ -439,6 +483,7 @@ const STOP = new Set(['de', 'du', 'des', 'la', 'le', 'les', 'en', 'a', 'avec', '
 
 $('search').oninput = () => {
   S.q = $('search').value;
+  lastSeg = null; // une recherche texte n'a pas d'aperçu photo
   let q = norm($('search').value.trim());
   if (q.length < 2) { S.last = []; save(); return $('result').innerHTML = ''; }
   const exact = q;
@@ -471,8 +516,13 @@ function showCandidates(cands) {
   lastCands = S.last = cands; save(); // retrouvé à la réouverture
   if (!cands.length) return $('result').innerHTML = '<p class="muted">Aucune pièce reconnue.</p>';
   const multi = cands.some(c => c.piece);
-  $('result').innerHTML = (multi ? `<p class="muted">📸 ${cands.length} pièces détectées sur la photo.
-      ${lastFile ? '<button class="ghost small" id="whole">C’est une seule pièce : analyser la photo entière</button>' : ''}</p>` : '')
+  // Aperçu des zones repérées : ouvert si plusieurs pièces, replié sinon (pour comprendre un raté)
+  const seg = lastSeg, segInfo = !seg ? '' : seg.error ? `découpage impossible sur ce navigateur (${esc(seg.error)})`
+    : seg.count > 40 ? `${seg.count} zones repérées : fond trop chargé, la photo est analysée en entier`
+    : seg.count < 2 ? `${seg.count} zone repérée : la photo est analysée comme une seule pièce` : `${seg.count} pièces repérées`;
+  const preview = seg?.overlay ? `<details class="seg" ${multi ? 'open' : ''}><summary>📸 ${segInfo}</summary>
+      <img src="${seg.overlay}" alt="Zones repérées sur ta photo"></details>` : seg ? `<p class="muted">📸 ${segInfo}</p>` : '';
+  $('result').innerHTML = preview + (multi && lastFile ? '<p><button class="ghost small" id="whole">C’est une seule pièce : analyser la photo entière</button></p>' : '')
     + cands.map(c => {
     const head = c.piece ? `<span class="piece">Pièce ${c.piece}/${c.of}</span> ` : '';
     const shot = c.crop ? `<img class="pimg shot" src="${esc(c.crop)}" alt="Ta photo">` : '';
@@ -516,11 +566,24 @@ function showCandidates(cands) {
   $('whole')?.addEventListener('click', () => identify(lastFile, true));
 }
 const normColor = s => String(s).toLowerCase().replace(/[^a-z0-9]/g, '');
-// Code couleur LEGO officiel (Rebrickable) d'une couleur détectée, pris dans les inventaires de tes sets
+// Code couleur LEGO officiel (Rebrickable) d'une couleur détectée : d'abord tes inventaires, sinon les couleurs courantes.
+// ponytail: liste des couleurs courantes seulement, une couleur rare reste hachurée
+const LEGO_RGB = {
+  white: 'FFFFFF', black: '05131D', red: 'C91A09', blue: '0055BF', yellow: 'F2CD37', green: '237841', tan: 'E4CD9E',
+  darktan: '958A73', orange: 'FE8A18', brown: '583927', reddishbrown: '582A12', lightbluishgray: 'A0A5A9',
+  darkbluishgray: '6C6E68', lightgray: '9BA19D', darkgray: '6D6E5C', darkblue: '0A3463', darkred: '720E0F',
+  darkgreen: '184632', brightgreen: '4B9F4A', lime: 'BBE90B', mediumblue: '5A93DB', darkazure: '078BC9',
+  mediumazure: '36AEBF', sandblue: '6074A1', sandgreen: 'A0BCAC', olivegreen: '9B9A5A', brightlightorange: 'F8BB3D',
+  brightlightyellow: 'FFF03A', pearlgold: 'AA7F2E', flatsilver: '898788', pearllightgray: '9CA3A8', darkorange: 'A95500',
+  mediumnougat: 'AA7D55', nougat: 'D09168', magenta: '923978', darkpink: 'C870A0', brightpink: 'E4ADC8',
+  lavender: 'E1D5ED', mediumlavender: 'AC78BA', darkpurple: '3F3691', transclear: 'FCFCFC', transred: 'C91A09',
+  transneonorange: 'FF800D', translightblue: 'AEEFEC', transdarkblue: '0020A0', transneongreen: 'F8F184',
+  transyellow: 'F5CD2F', transgreen: '84B68D', transblack: '635F52', transorange: 'F08F1C',
+};
 function rgbOf(k) {
   for (const s of Object.values(S.sets)) for (const p of s.parts)
     if (p.blc?.includes(k.id) || normColor(p.color) === normColor(k.name)) return p.rgb;
-  return null;
+  return LEGO_RGB[normColor(k.name)] || null;
 }
 
 $('result').onclick = e => {

@@ -114,6 +114,8 @@
   .line.tip { outline: 2px solid var(--yellow); }
   .grp { border: 1px solid var(--line); border-radius: 10px; margin: 6px 0; padding: 4px 8px; }
   .grp > summary { cursor: pointer; padding: 4px 0; }
+  .more > summary { cursor: pointer; display: inline-block; margin: 6px 0; padding: 6px 12px; border: 1px solid var(--line); border-radius: 8px; list-style: none; }
+  .more[open] > summary { display: none; }
   .grp.best > summary { color: var(--green); }
   .badge { display: inline-block; margin-top: 3px; background: var(--yellow); color: #1d1d1f; border-radius: 6px; padding: 1px 7px; font-size: .8em; font-weight: 800; }
   #confetti { position: fixed; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 30; }
@@ -365,7 +367,7 @@ async function loadImage(file) {
 async function segment(file) {
   const bmp = await loadImage(file);
   const W = bmp.width || bmp.naturalWidth, H = bmp.height || bmp.naturalHeight;
-  const sc = 320 / Math.max(W, H), w = Math.round(W * sc), h = Math.round(H * sc);
+  const sc = 480 / Math.max(W, H), w = Math.round(W * sc), h = Math.round(H * sc);
   const cx = mkCanvas(w, h).getContext('2d', { willReadFrequently: true });
   cx.drawImage(bmp, 0, 0, w, h);
   const px = cx.getImageData(0, 0, w, h).data;
@@ -413,7 +415,8 @@ async function segment(file) {
   let mask = new Uint8Array(w * h);
   // (pas de critère « plus clair que le fond » : les lattes claires du bois le déclenchent partout)
   for (let i = 0; i < w * h; i++) mask[i] = chroma[i] > Tc || ratio[i] < .3;
-  // Retirer les points isolés (grain du bois), puis élargir de 2 px pour recoller reflets et tenons
+  // Retirer les points isolés (grain du bois), puis élargir d'1 px pour recoller les fissures
+  // (pas plus : deux pièces à quelques millimètres l'une de l'autre se collaient)
   const morph = (m, grow) => {
     const out = new Uint8Array(w * h);
     for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
@@ -423,7 +426,7 @@ async function segment(file) {
     return out;
   };
   const core = morph(morph(mask, false), true); // la pièce elle-même, sans la marge
-  mask = morph(morph(core, true), true);
+  mask = morph(core, true);
   // Zones connexes → boîtes englobantes
   const seen = new Uint8Array(w * h), lab = new Int32Array(w * h).fill(-1);
   let boxes = [], comp = 0;
@@ -440,16 +443,22 @@ async function segment(file) {
     // Ce qui touche le bord de la photo (tasse, bord de table, veine de bois) n'est pas une pièce à trier :
     // les pièces doivent être entièrement dans le cadre
     const edge = x0 <= 1 || y0 <= 1 || x1 >= w - 2 || y1 >= h - 2;
-    if (n >= Math.max(30, w * h * .0015) && !edge) boxes.push(Object.assign([x0, y0, x1, y1], { ids: [comp] }));
+    if (n >= Math.max(30, w * h * .0015) && !edge) boxes.push(Object.assign([x0, y0, x1, y1], { ids: [comp], n }));
     comp++;
   }
-  // Fusionner les boîtes qui se chevauchent (pièce avec un trou, reflet séparé)
+  // Recoller les morceaux d'une même pièce (reflet ou tenon détaché, pièce à trou) : seulement un petit
+  // fragment collé à une zone, ou une zone presque entièrement dans la boîte d'une autre. Deux vraies
+  // pièces voisines ont souvent des boîtes qui se chevauchent (pièces de biais) : on ne les fusionne pas.
+  const area = B => (B[2] - B[0] + 1) * (B[3] - B[1] + 1);
+  const inter = (A, B) => Math.max(0, Math.min(A[2], B[2]) - Math.max(A[0], B[0]) + 1) * Math.max(0, Math.min(A[3], B[3]) - Math.max(A[1], B[1]) + 1);
   for (let merged = true; merged;) {
     merged = false;
     for (let a = 0; a < boxes.length && !merged; a++) for (let b = a + 1; b < boxes.length; b++) {
       const A = boxes[a], B = boxes[b];
-      if (A[0] - 2 <= B[2] && B[0] - 2 <= A[2] && A[1] - 2 <= B[3] && B[1] - 2 <= A[3]) {
-        boxes[a] = Object.assign([Math.min(A[0], B[0]), Math.min(A[1], B[1]), Math.max(A[2], B[2]), Math.max(A[3], B[3])], { ids: [...A.ids, ...B.ids] });
+      const near = A[0] - 3 <= B[2] && B[0] - 3 <= A[2] && A[1] - 3 <= B[3] && B[1] - 3 <= A[3];
+      const piece = Math.min(A.n, B.n) < .25 * Math.max(A.n, B.n) || inter(A, B) > .7 * Math.min(area(A), area(B));
+      if (near && piece) {
+        boxes[a] = Object.assign([Math.min(A[0], B[0]), Math.min(A[1], B[1]), Math.max(A[2], B[2]), Math.max(A[3], B[3])], { ids: [...A.ids, ...B.ids], n: A.n + B.n });
         boxes.splice(b, 1); merged = true; break;
       }
     }
@@ -615,12 +624,14 @@ function showCandidates(cands) {
     }
     const group = (g, gi) => {
       const todo = g.items.filter(x => x.p.got < x.p.qty).length;
-      return `<details class="grp ${gi || !ranked ? '' : 'best'}" ${!gi || ranked && fit(g.p) >= fit(groups[0].p) - .1 ? 'open' : ''}><summary class="lc">
+      return `<details class="grp ${gi || !ranked ? '' : 'best'}" ${gi < 2 ? 'open' : ''}><summary class="lc">
         <span class="swl" style="background:#${esc(g.p.rgb)}"></span>
         <span>${gi || !ranked ? '' : '🎯 '}${esc(g.color)}<br><span class="muted">${ranked ? `proche à ${Math.round(fit(g.p) * 100)} % · ` : ''}${todo ? `${todo} set${todo > 1 ? 's' : ''} à compléter` : 'complet'}</span></span>
       </summary>${g.items.map(line).join('')}</details>`;
     };
-    const lines = m.length ? groups.map(group).join('') : '<div class="intrus">🚫 Pas dans tes sets : bac « intrus ».</div>';
+    // Les 2 couleurs les plus proches dépliées, les autres derrière un bouton
+    const rest = groups.length - 2;
+    const lines = m.length ? groups.slice(0, 2).map(group).join('') + (rest > 0 ? `<details class="more"><summary class="ghost small">Voir ${rest > 1 ? `les ${rest} autres couleurs` : 'l’autre couleur'}</summary>${groups.slice(2).map((g, gi) => group(g, gi + 2)).join('')}</details>` : '') : '<div class="intrus">🚫 Pas dans tes sets : bac « intrus ».</div>';
     return `<div class="cand"><div class="pics">${shot}<img class="pimg" src="${esc(c.img)}" alt=""></div>
       <div><div>${head}<b>${esc(c.id)}</b> ${esc(c.name)} ${c.score ? `<span class="score">${Math.round(c.score * 100)} %</span>` : ''}</div>
       ${colorInfo}${lines}</div></div>`;
